@@ -3,13 +3,12 @@
  *
  * Dynamically reads `user_prefs.json` -> `boost` on every `tools/list` and `tools/call`:
  * - Default (all OFF): exposes 0 tools (+0 context tokens).
- * - Only exposes tools belonging to enabled switches (`batchOps`, `compactOutput`, `outlineFirst`).
+ * - Only exposes tools belonging to enabled switches (`batchOps`, `ttftBoost`, `auditSaver`).
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { pathToFileURL } from 'node:url';
 import { isSameEntrypoint, resolvePaths } from './paths.mjs';
 import {
   inspectAuditTelemetry,
@@ -18,10 +17,7 @@ import {
   runApplyEdits,
   runBatchSearch,
   runChecks,
-  runCompactCommand,
   runOptimizeAndReadImages,
-  runQuickOutline,
-  runReadSlices,
 } from './boost_tools.mjs';
 
 const ERR_METHOD_NOT_FOUND = -32601;
@@ -63,8 +59,8 @@ const TOOL_SPECS = [
         required: ['queries'],
       },
     },
-    async handler(args, boost) {
-      return runBatchSearch({ ...args, compact: boost.compactOutput });
+    async handler(args) {
+      return runBatchSearch(args);
     },
   },
   {
@@ -108,8 +104,8 @@ const TOOL_SPECS = [
         required: ['edits'],
       },
     },
-    async handler(args, boost) {
-      return runApplyEdits({ ...args, compact: boost.compactOutput });
+    async handler(args) {
+      return runApplyEdits(args);
     },
   },
   {
@@ -143,76 +139,8 @@ const TOOL_SPECS = [
         required: ['commands'],
       },
     },
-    async handler(args, boost) {
-      return runChecks({ ...args, compact: boost.compactOutput });
-    },
-  },
-  {
-    feature: 'compactOutput',
-    definition: {
-      name: 'boost_compact_run',
-      description: 'Run a shell command and fold its output strictly within 8.8 KB UTF-8 (Head-Tail error preservation, ANSI stripped).',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          command: { type: 'string' },
-          cwd: { type: 'string' },
-          timeoutSec: { type: 'integer' },
-        },
-        required: ['command'],
-      },
-    },
     async handler(args) {
-      return runCompactCommand(args);
-    },
-  },
-  {
-    feature: 'outlineFirst',
-    definition: {
-      name: 'boost_quick_outline',
-      description: 'Extract multi-language symbol/section line outlines across up to 40 files before reading targeted slices.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          cwd: { type: 'string' },
-          paths: { type: 'array', items: { type: 'string' } },
-        },
-        required: ['paths'],
-      },
-    },
-    async handler(args, boost) {
-      return runQuickOutline({ ...args, compact: boost.compactOutput });
-    },
-  },
-  {
-    feature: 'outlineFirst',
-    definition: {
-      name: 'boost_read_slices',
-      description: 'Read targeted [startLine, endLine] slices (and optional outlines) across multiple files in one call.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          cwd: { type: 'string' },
-          requests: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                path: { type: 'string' },
-                outline: { type: 'boolean' },
-                startLine: { type: 'integer' },
-                endLine: { type: 'integer' },
-                ranges: { type: 'array' },
-              },
-              required: ['path'],
-            },
-          },
-        },
-        required: ['requests'],
-      },
-    },
-    async handler(args, boost) {
-      return runReadSlices({ ...args, compact: boost.compactOutput });
+      return runChecks({ ...args, compact: true });
     },
   },
   {

@@ -13,6 +13,15 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.3.3",
+    date: "2026-11-29",
+    title: "增强页去伪存真瘦身 & Windows 软链入口修复",
+    items: [
+      "【增强瘦身】直接砍掉「先目录再精读」与「压输出砍废话」——**实测下来基本屁用没有**（Antigravity 原生 `read_file` 分行免审 + 长日志自动截断已够用，绕走 MCP 切片反而多一层审查延迟），只留真正有用的 3 项。",
+      "【软链修复】吸纳 PR #12（@Elosiad）：入口改用真实路径比对，解决 Windows `~/.gemini/config` 使用 **NTFS Junction 软链**时侧边栏、MCP 与扫盘进程启动直接退出的问题。",
+    ],
+  },
+  {
     version: "1.3.2",
     date: "2026-11-29",
     title: "防封回调「仅禁高危」、PR #11、多屏缩放与 RPC 节流",

@@ -1,9 +1,9 @@
 /**
  * "增强" (Boost) Tab Hub:
  * - Three independent opt-in AI acceleration toggles (ALL OFF by default):
- *   1. batchOps      ("打包合并做")
- *   2. compactOutput ("压输出砍废话")
- *   3. outlineFirst  ("先目录再精读")
+ *   1. batchOps   ("打包合并做")
+ *   2. ttftBoost  ("首字优化")
+ *   3. auditSaver ("防审省额度")
  * - Top bar with one-click Enable All / Disable All buttons.
  * - Each row stays ultra-clean (<= 30 chars) with a dedicated small info button:
  *   hover -> side mini preview card; click -> fullscreen detail modal (<= 100 chars).
@@ -16,20 +16,6 @@ export const BOOST_ITEMS = Object.freeze([
     shortDesc: "批量搜代码、改文件并顺手跑测试",
     intro:
       "启用后为 AI 提供批量搜索、多文件原子编辑与并发检查工具。AI 一次调用就能同时查多处代码、改多个文件并顺手校验，减少来回轮次，更快更省额度。",
-  }),
-  Object.freeze({
-    key: "compactOutput",
-    title: "压输出砍废话",
-    shortDesc: "折叠日志限 8.8KB，只留报错重点",
-    intro:
-      "启用后自动剥离终端乱码与冗余过程日志，把输出严格折叠在 8.8KB 以内，只保留首尾关键报错与摘要。防止大段日志撑爆上下文，也避免触发额外轮次。",
-  }),
-  Object.freeze({
-    key: "outlineFirst",
-    title: "先目录再精读",
-    shortDesc: "先扫函数大纲，不硬塞整文件",
-    intro:
-      "启用后为 AI 提供多语言符号大纲与按行切片工具。读大文件前先扫描函数、类与配置行号目录，再只读目标片段，不整文件硬塞，省额度又保缓存命中。",
   }),
   Object.freeze({
     key: "ttftBoost",
@@ -97,8 +83,6 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   const state = {
     boost: {
       batchOps: false,
-      compactOutput: false,
-      outlineFirst: false,
       ttftBoost: false,
       auditSaver: false,
     },
@@ -365,8 +349,6 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     if (typeof payload.all === "boolean") {
       state.boost = {
         batchOps: payload.all,
-        compactOutput: payload.all,
-        outlineFirst: payload.all,
         ttftBoost: payload.all,
         auditSaver: payload.all,
       };
@@ -382,8 +364,6 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       if (res?.boost && typeof res.boost === "object") {
         state.boost = {
           batchOps: res.boost.batchOps === true,
-          compactOutput: res.boost.compactOutput === true,
-          outlineFirst: res.boost.outlineFirst === true,
           ttftBoost: res.boost.ttftBoost === true,
           auditSaver: res.boost.auditSaver === true,
         };
@@ -537,8 +517,6 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       const b = prefs.boost && typeof prefs.boost === "object" ? prefs.boost : {};
       state.boost = {
         batchOps: b.batchOps === true,
-        compactOutput: b.compactOutput === true,
-        outlineFirst: b.outlineFirst === true,
         ttftBoost: b.ttftBoost === true,
         auditSaver: b.auditSaver === true,
       };

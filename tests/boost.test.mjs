@@ -17,16 +17,13 @@ import {
   BOOST_RULES_START,
   COMPACT_MAX_BYTES,
   compactTextOutput,
-  extractFileOutline,
   inspectAuditTelemetry,
   inspectRasterImageHeader,
+  normalizeBoostConfig,
   runApplyEdits,
   runBatchSearch,
   runChecks,
-  runCompactCommand,
   runOptimizeAndReadImages,
-  runQuickOutline,
-  runReadSlices,
 } from '../sidecars/agy_monitor/backend/boost_tools.mjs';
 import { createBoostMcpDispatcher } from '../sidecars/agy_monitor/backend/boost_mcp.mjs';
 import { BOOST_ITEMS, createBoostHub } from '../sidecars/agy_monitor/frontend/components/boost_hub.js';
@@ -60,11 +57,15 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   const initialPrefs = await routes.get('GET /api/preferences')({});
   assert.deepEqual(initialPrefs.boost, {
     batchOps: false,
-    compactOutput: false,
-    outlineFirst: false,
     ttftBoost: false,
     auditSaver: false,
   });
+
+  // Legacy removed flags are cleanly stripped during normalization
+  assert.deepEqual(
+    normalizeBoostConfig({ batchOps: true, compactOutput: true, outlineFirst: true, ttftBoost: false }),
+    { batchOps: true, ttftBoost: false, auditSaver: false },
+  );
 
   // Seed existing custom text in rules/AGENTS.md to verify non-destructive merge
   fs.mkdirSync(path.dirname(paths.rulesFile), { recursive: true });
@@ -75,8 +76,6 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.equal(oneOn.ok, true);
   assert.deepEqual(oneOn.boost, {
     batchOps: true,
-    compactOutput: false,
-    outlineFirst: false,
     ttftBoost: false,
     auditSaver: false,
   });
@@ -84,6 +83,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.match(rulesText, /My Existing Rule/);
   assert.match(rulesText, /boost_batch_search/);
   assert.doesNotMatch(rulesText, /boost_quick_outline/);
+  assert.doesNotMatch(rulesText, /boost_compact_run/);
   assert.doesNotMatch(rulesText, /boost_read_image/);
   assert.doesNotMatch(rulesText, /boost_audit_status/);
 
@@ -92,15 +92,13 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.equal(allOn.ok, true);
   assert.deepEqual(allOn.boost, {
     batchOps: true,
-    compactOutput: true,
-    outlineFirst: true,
     ttftBoost: true,
     auditSaver: true,
   });
   rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
   assert.match(rulesText, /boost_batch_search/);
-  assert.match(rulesText, /boost_quick_outline/);
-  assert.match(rulesText, /boost_compact_run/);
+  assert.doesNotMatch(rulesText, /boost_quick_outline/);
+  assert.doesNotMatch(rulesText, /boost_compact_run/);
   assert.match(rulesText, /boost_read_image/);
   assert.match(rulesText, /boost_audit_status/);
 
@@ -109,8 +107,6 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.equal(allOff.ok, true);
   assert.deepEqual(allOff.boost, {
     batchOps: false,
-    compactOutput: false,
-    outlineFirst: false,
     ttftBoost: false,
     auditSaver: false,
   });
@@ -132,7 +128,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.equal(missingBench.status, 404);
 });
 
-test('boost_tools: 8.8KB Head-Tail folding, batch search, atomic edits, concurrent checks, and symbol outline/slices', async (t) => {
+test('boost_tools: 8.8KB Head-Tail folding, batch search, atomic edits, and concurrent checks', async (t) => {
   const { root } = makeTempPaths(t);
   const workDir = path.join(root, 'repo');
   fs.mkdirSync(workDir, { recursive: true });
@@ -214,38 +210,11 @@ test('boost_tools: 8.8KB Head-Tail folding, batch search, atomic edits, concurre
   assert.equal(chkRes.ok, true);
   assert.equal(chkRes.passed, 2);
   assert.equal(chkRes.text.includes('PASS_VERBOSE_HIDDEN'), false, 'compact mode collapses passing stdout');
-
-  const compactRun = await runCompactCommand({
-    cwd: workDir,
-    command: 'node -e "for (let i = 0; i < 600; i++) console.log(\'line-\' + i + \'-abcdefghijklmnopqrstuvwxyz\')"',
-  });
-  assert.equal(compactRun.ok, true);
-  assert.equal(compactRun.truncated, true);
-  assert.ok(Buffer.byteLength(compactRun.text, 'utf8') <= COMPACT_MAX_BYTES);
-
-  // 5. Outline & targeted slices
-  const outlineJs = extractFileOutline('app.js', editedRaw);
-  assert.ok(outlineJs.symbols.some((s) => s.name === 'alphaHelper' && s.line === 1));
-  assert.ok(outlineJs.symbols.some((s) => s.name === 'BetaService' && s.line === 5));
-  assert.ok(outlineJs.symbols.some((s) => s.name === 'gammaArrow' && s.line === 9));
-
-  const quickRes = await runQuickOutline({ cwd: workDir, paths: ['app.js', 'worker.py'], compact: true });
-  assert.equal(quickRes.ok, true);
-  assert.match(quickRes.text, /L1 \[fn\] alphaHelper/);
-  assert.match(quickRes.text, /L4 \[def\] compute_total/);
-
-  const sliceRes = await runReadSlices({
-    cwd: workDir,
-    compact: true,
-    requests: [{ path: 'app.js', outline: true, ranges: [[5, 7]] }],
-  });
-  assert.equal(sliceRes.ok, true);
-  assert.match(sliceRes.text, /5: export class BetaService/);
 });
 
 test('boost_mcp dynamically gates tools by user_prefs boost flags & works over stdio', async (t) => {
   const { paths } = makeTempPaths(t);
-  let flags = { batchOps: false, compactOutput: false, outlineFirst: false, ttftBoost: false };
+  let flags = { batchOps: false, ttftBoost: false, auditSaver: false };
   const dispatch = createBoostMcpDispatcher({ corePaths: paths, getBoostConfig: () => flags });
 
   // All OFF -> 0 tools exposed & calling returns isError
@@ -256,20 +225,25 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
     jsonrpc: '2.0',
     id: 2,
     method: 'tools/call',
-    params: { name: 'boost_quick_outline', arguments: { paths: ['a.js'] } },
+    params: { name: 'boost_batch_search', arguments: { queries: [{ pattern: 'x' }] } },
   });
   assert.equal(blocked.result.isError, true);
 
-  // Enable only outlineFirst -> exposes 2 outline tools
-  flags = { batchOps: false, compactOutput: false, outlineFirst: true, ttftBoost: false };
+  // Removed legacy tools are never exposed even if legacy flags appear in user_prefs
+  flags = { batchOps: false, compactOutput: true, outlineFirst: true, ttftBoost: false, auditSaver: false };
   list = await dispatch({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+  assert.deepEqual(list.result.tools, []);
+
+  // Enable only batchOps -> exposes 3 batch tools
+  flags = { batchOps: true, ttftBoost: false, auditSaver: false };
+  list = await dispatch({ jsonrpc: '2.0', id: 30, method: 'tools/list' });
   assert.deepEqual(
     list.result.tools.map((x) => x.name),
-    ['boost_quick_outline', 'boost_read_slices'],
+    ['boost_batch_search', 'boost_apply_edits', 'boost_run_checks'],
   );
 
   // Enable only ttftBoost -> exposes boost_read_image
-  flags = { batchOps: false, compactOutput: false, outlineFirst: false, ttftBoost: true, auditSaver: false };
+  flags = { batchOps: false, ttftBoost: true, auditSaver: false };
   list = await dispatch({ jsonrpc: '2.0', id: 31, method: 'tools/list' });
   assert.deepEqual(
     list.result.tools.map((x) => x.name),
@@ -277,17 +251,17 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
   );
 
   // Enable only auditSaver -> exposes boost_audit_status
-  flags = { batchOps: false, compactOutput: false, outlineFirst: false, ttftBoost: false, auditSaver: true };
+  flags = { batchOps: false, ttftBoost: false, auditSaver: true };
   list = await dispatch({ jsonrpc: '2.0', id: 32, method: 'tools/list' });
   assert.deepEqual(
     list.result.tools.map((x) => x.name),
     ['boost_audit_status'],
   );
 
-  // Enable all 5 -> exposes all 8 tools
-  flags = { batchOps: true, compactOutput: true, outlineFirst: true, ttftBoost: true, auditSaver: true };
+  // Enable all 3 -> exposes all 5 active tools
+  flags = { batchOps: true, ttftBoost: true, auditSaver: true };
   list = await dispatch({ jsonrpc: '2.0', id: 4, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 8);
+  assert.equal(list.result.tools.length, 5);
 
   // Real stdio subprocess initialize + tools/list
   const stdout = await new Promise((resolve, reject) => {
@@ -351,7 +325,7 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
           fs.mkdirSync(path.dirname(paths.userPrefsFile), { recursive: true });
           fs.writeFileSync(
             paths.userPrefsFile,
-            JSON.stringify({ boost: { batchOps: false, compactOutput: false, outlineFirst: false, ttftBoost: true } }),
+            JSON.stringify({ boost: { batchOps: false, ttftBoost: true, auditSaver: false } }),
             'utf8',
           );
         } else if (msg.method === 'notifications/tools/list_changed' && !gotNotify) {
@@ -378,7 +352,7 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
 
 test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover preview -> click fullscreen modal', async () => {
   // 1. Copy constraints & HTML/bundle integrity
-  assert.equal(BOOST_ITEMS.length, 5);
+  assert.equal(BOOST_ITEMS.length, 3);
   for (const item of BOOST_ITEMS) {
     const rowLen = item.title.length + item.shortDesc.length;
     assert.ok(rowLen <= 30, `row "${item.title}${item.shortDesc}" exceeds 30 chars (${rowLen})`);
@@ -508,8 +482,6 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     let auditFetchCount = 0;
     let currentBoost = {
       batchOps: false,
-      compactOutput: false,
-      outlineFirst: false,
       ttftBoost: false,
       auditSaver: false,
     };
@@ -535,8 +507,6 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
       if (typeof body.all === 'boolean') {
         currentBoost = {
           batchOps: body.all,
-          compactOutput: body.all,
-          outlineFirst: body.all,
           ttftBoost: body.all,
           auditSaver: body.all,
         };
@@ -549,7 +519,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     const hub = createBoostHub({ apiFetch });
 
     // Initial state: all OFF
-    assert.equal(elements.get('boostCountBadge').textContent, '0/5');
+    assert.equal(elements.get('boostCountBadge').textContent, '0/3');
     assert.equal(elements.get('boostDisableAllBtn').disabled, true);
     assert.equal(elements.get('boostEnableAllBtn').disabled, false);
 
@@ -573,12 +543,12 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     assert.equal(elements.get('boostDetailModal').hidden, true);
 
     // ttftBoost hover + fullscreen modal display benchmark image and support click zoom toggle
-    infoBtns[3].dispatch('mouseenter');
+    infoBtns[1].dispatch('mouseenter');
     assert.equal(elements.get('boostHoverCard').hidden, false);
     assert.equal(elements.get('boostHoverMedia').hidden, false);
     assert.match(elements.get('boostHoverImg').src, /\/api\/asset\?kind=boost&id=ttft-benchmark$/);
 
-    infoBtns[3].dispatch('click');
+    infoBtns[1].dispatch('click');
     assert.equal(elements.get('boostDetailModal').hidden, false);
     assert.equal(elements.get('boostDetailTitle').textContent, '首字优化');
     assert.equal(elements.get('boostDetailMedia').hidden, false);
@@ -594,7 +564,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     assert.equal(elements.get('boostDetailModal').hidden, true);
 
     // auditSaver modal displays live audit telemetry panel and supports manual refresh
-    infoBtns[4].dispatch('click');
+    infoBtns[2].dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(elements.get('boostDetailModal').hidden, false);
     assert.equal(elements.get('boostDetailTitle').textContent, '防审省额度');
@@ -615,13 +585,13 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     elements.get('boostEnableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: true });
-    assert.equal(elements.get('boostCountBadge').textContent, '5/5');
+    assert.equal(elements.get('boostCountBadge').textContent, '3/3');
     assert.equal(toggles.every((t) => t.checked === true), true);
 
     elements.get('boostDisableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: false });
-    assert.equal(elements.get('boostCountBadge').textContent, '0/5');
+    assert.equal(elements.get('boostCountBadge').textContent, '0/3');
     assert.equal(toggles.every((t) => t.checked === false), true);
 
     hub.destroy();
@@ -733,7 +703,7 @@ test('ttftBoost: boost_read_image compresses 1600x900 PNG to <=1280px WebP/JPEG,
   // Verify boost_mcp exposes boost_read_image only when ttftBoost=true and forwards ImageContent blocks
   const dispatch = createBoostMcpDispatcher({
     corePaths: paths,
-    getBoostConfig: () => ({ batchOps: false, compactOutput: false, outlineFirst: false, ttftBoost: true }),
+    getBoostConfig: () => ({ batchOps: false, ttftBoost: true, auditSaver: false }),
   });
   const callRes = await dispatch({
     jsonrpc: '2.0',
@@ -819,8 +789,6 @@ test('auditSaver: inspectAuditTelemetry parses Stage 1/2/3 & ignores decimal 429
     corePaths: paths,
     getBoostConfig: () => ({
       batchOps: false,
-      compactOutput: false,
-      outlineFirst: false,
       ttftBoost: false,
       auditSaver: true,
     }),

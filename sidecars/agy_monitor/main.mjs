@@ -1877,15 +1877,13 @@ export function createMonitorHandlers({
     if (typeof data.all === 'boolean') {
       patch = {
         batchOps: data.all,
-        compactOutput: data.all,
-        outlineFirst: data.all,
         ttftBoost: data.all,
         auditSaver: data.all,
       };
     } else {
       const src = data.boost && typeof data.boost === 'object' ? data.boost : data;
       patch = { ...normalizeBoostConfig(current.boost) };
-      for (const k of ['batchOps', 'compactOutput', 'outlineFirst', 'ttftBoost', 'auditSaver']) {
+      for (const k of ['batchOps', 'ttftBoost', 'auditSaver']) {
         if (typeof src[k] === 'boolean') {
           patch[k] = src[k];
         }

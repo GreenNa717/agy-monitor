@@ -197,8 +197,6 @@ function defaultPrefs() {
     liteMode: false,
     boost: {
       batchOps: false,
-      compactOutput: false,
-      outlineFirst: false,
       ttftBoost: false,
       auditSaver: false,
     },
@@ -609,8 +607,6 @@ export function createStorage(paths) {
     const rawBoost = raw.boost && typeof raw.boost === 'object' ? raw.boost : {};
     const boost = {
       batchOps: rawBoost.batchOps === true,
-      compactOutput: rawBoost.compactOutput === true,
-      outlineFirst: rawBoost.outlineFirst === true,
       ttftBoost: rawBoost.ttftBoost === true,
       auditSaver: rawBoost.auditSaver === true,
     };

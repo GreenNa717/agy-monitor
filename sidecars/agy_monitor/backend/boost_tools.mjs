@@ -1,10 +1,10 @@
 /**
  * Zero-dependency Boost tools engine for AGY Console ("增强" Tab):
- * 1. batchOps       - Batched multi-query search, atomic multi-file edits (+ verify), concurrent checks
- * 2. compactOutput  - Strict <= 8.8 KB UTF-8 Head-Tail output compression & ANSI/noise stripping
- * 3. outlineFirst   - Multi-language symbol outlines & targeted line-range slice reading
+ * 1. batchOps   - Batched multi-query search, atomic multi-file edits (+ verify), concurrent checks
+ * 2. ttftBoost  - Local image WebP/JPEG downscaling & compression to cut Gemini TTFT
+ * 3. auditSaver - Read-only Stage 1/2/3 safety-review telemetry & 4x custom-agent risk monitor
  *
- * All three features default to OFF (zero overhead until explicitly enabled by the user).
+ * All features default to OFF (zero overhead until explicitly enabled by the user).
  */
 
 import { execFile, spawn } from 'node:child_process';
@@ -16,8 +16,6 @@ import path from 'node:path';
 
 export const DEFAULT_BOOST_CONFIG = Object.freeze({
   batchOps: false,
-  compactOutput: false,
-  outlineFirst: false,
   ttftBoost: false,
   auditSaver: false,
 });
@@ -31,7 +29,6 @@ export const BOOST_RULES_END = '<!-- AGY-MONITOR-BOOST:END -->';
 const MAX_SEARCH_QUERIES = 20;
 const MAX_EDIT_FILES = 50;
 const MAX_CHECK_COMMANDS = 12;
-const MAX_OUTLINE_FILES = 40;
 const MAX_WALK_FILES = 3000;
 const MAX_FILE_READ_BYTES = 2 * 1024 * 1024;
 
@@ -76,8 +73,6 @@ export function normalizeBoostConfig(raw) {
   }
   return {
     batchOps: raw.batchOps === true,
-    compactOutput: raw.compactOutput === true,
-    outlineFirst: raw.outlineFirst === true,
     ttftBoost: raw.ttftBoost === true,
     auditSaver: raw.auditSaver === true,
   };
@@ -85,7 +80,7 @@ export function normalizeBoostConfig(raw) {
 
 export function hasAnyBoostEnabled(boost) {
   const b = normalizeBoostConfig(boost);
-  return b.batchOps || b.compactOutput || b.outlineFirst || b.ttftBoost || b.auditSaver;
+  return b.batchOps || b.ttftBoost || b.auditSaver;
 }
 
 /**
@@ -677,216 +672,8 @@ export async function runChecks({
 }
 
 /**
- * 2. Standalone compact command runner (strictly <= 8.8 KB UTF-8 Head-Tail folding).
- */
-export async function runCompactCommand({ command = '', cwd = process.cwd(), timeoutSec = 45 } = {}) {
-  const cmd = String(command || '').trim();
-  if (!cmd) {
-    return { ok: false, error: 'command 不能为空' };
-  }
-  const baseCwd = path.resolve(cwd || process.cwd());
-  const timeoutMs = Math.max(1000, Math.min(120000, (Number(timeoutSec) || 45) * 1000));
-  const res = await runShellCommand(cmd, { cwd: baseCwd, timeoutMs });
-  const header = `[${res.ok ? 'PASS' : `FAIL exit ${res.exitCode}`}] (${res.durationMs}ms) ${cmd}`;
-  const raw = res.output ? `${header}\n${res.output}` : header;
-  const folded = compactTextOutput(raw, { maxBytes: COMPACT_MAX_BYTES });
-  return {
-    ok: res.ok,
-    exitCode: res.exitCode,
-    durationMs: res.durationMs,
-    truncated: folded.truncated,
-    originalBytes: folded.originalBytes,
-    outputBytes: folded.outputBytes,
-    text: folded.text,
-  };
-}
-
-/**
- * 3A. Multi-language symbol outline extractor (JS/TS/Python/Go/Rust/C#/Java/Swift/C++/CSS/HTML/MD/JSON/YAML).
- */
-export function extractFileOutline(filePath, content) {
-  const ext = path.extname(String(filePath || '')).toLowerCase();
-  const lines = String(content || '').split(/\r?\n/);
-  const symbols = [];
-  const push = (lineNo, kind, name) => {
-    symbols.push({ line: lineNo, kind, name: String(name || '').trim().slice(0, 120) });
-  };
-
-  if (ext === '.json') {
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = /^\s{0,2}"([^"]{1,80})"\s*:/.exec(lines[i]);
-      if (m) push(i + 1, 'key', m[1]);
-    }
-  } else if (ext === '.md' || ext === '.markdown') {
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = /^(#{1,4})\s+(.+)$/.exec(lines[i]);
-      if (m) push(i + 1, `h${m[1].length}`, m[2]);
-    }
-  } else if (ext === '.py') {
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = /^(\s*)(async\s+def|def|class)\s+([A-Za-z_]\w*)/.exec(lines[i]);
-      if (m && m[1].length <= 4) push(i + 1, m[2].includes('class') ? 'class' : 'def', m[3]);
-    }
-  } else if (ext === '.go') {
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = /^(?:func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)|type\s+([A-Za-z_]\w*)\s+(?:struct|interface))/.exec(lines[i]);
-      if (m) push(i + 1, m[1] ? 'func' : 'type', m[1] || m[2]);
-    }
-  } else if (ext === '.rs') {
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|struct|enum|trait|impl)\s+([A-Za-z_]\w*)/.exec(lines[i]);
-      if (m) push(i + 1, m[1], m[2]);
-    }
-  } else if (ext === '.css' || ext === '.scss' || ext === '.less') {
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = /^([.#@][A-Za-z0-9_-][^{,;]{0,80})\s*\{/.exec(lines[i]);
-      if (m) push(i + 1, 'rule', m[1].trim());
-    }
-  } else if (ext === '.cs' || ext === '.java' || ext === '.kt' || ext === '.swift') {
-    for (let i = 0; i < lines.length; i += 1) {
-      const m =
-        /^\s*(?:public|private|protected|internal|final|static|override|async|open|sealed|\s)*(class|struct|interface|enum|func|void|[\w<>?\[\]]+)\s+([A-Za-z_]\w*)\s*(?:\(|[:{<])/.exec(
-          lines[i],
-        );
-      if (m && !['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'else'].includes(m[2])) {
-        push(i + 1, m[1], m[2]);
-      }
-    }
-  } else {
-    // JS / TS / JSX / TSX / MJS / CJS / generic fallback
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
-      let m = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/.exec(line);
-      if (m) {
-        push(i + 1, 'fn', m[1]);
-        continue;
-      }
-      m = /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/.exec(line);
-      if (m) {
-        push(i + 1, m[1], m[2]);
-        continue;
-      }
-      m = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/.exec(line);
-      if (m) {
-        push(i + 1, 'const', m[1]);
-        continue;
-      }
-      m = /^\s*(?:test|it|describe)\s*\(\s*['"`]([^'"`]{1,80})['"`]/.exec(line);
-      if (m) {
-        push(i + 1, 'test', m[1]);
-      }
-    }
-  }
-
-  return { lineCount: lines.length, symbols };
-}
-
-export async function runQuickOutline({ paths: filePaths = [], cwd = process.cwd(), compact = false } = {}) {
-  const list = Array.isArray(filePaths) ? filePaths.slice(0, MAX_OUTLINE_FILES) : [];
-  if (list.length === 0) {
-    return { ok: false, error: 'paths 数组不能为空' };
-  }
-  const baseCwd = path.resolve(cwd || process.cwd());
-  const maxBytes = compact ? COMPACT_MAX_BYTES : GENEROUS_MAX_BYTES;
-  const outLines = [];
-
-  for (const rawPath of list) {
-    const full = resolveSafePath(baseCwd, String(rawPath || '').trim());
-    const rel = path.relative(baseCwd, full).replace(/\\/g, '/') || String(rawPath);
-    let content;
-    try {
-      const st = await fs.stat(full);
-      if (st.size > MAX_FILE_READ_BYTES) {
-        outLines.push(`${rel}: (跳过，文件超过 2MB)`);
-        continue;
-      }
-      content = await fs.readFile(full, 'utf8');
-    } catch (err) {
-      outLines.push(`${rel}: 读取失败 (${err?.code || err?.message})`);
-      continue;
-    }
-    const { lineCount, symbols } = extractFileOutline(full, content);
-    outLines.push(`== ${rel} (${lineCount} 行, ${symbols.length} 符号) ==`);
-    if (symbols.length === 0) {
-      outLines.push('  (未检测到顶层符号)');
-    } else {
-      for (const s of symbols.slice(0, 80)) {
-        outLines.push(`  L${s.line} [${s.kind}] ${s.name}`);
-      }
-      if (symbols.length > 80) outLines.push(`  ... 其余 ${symbols.length - 80} 个符号已省略`);
-    }
-  }
-
-  const folded = compactTextOutput(outLines.join('\n'), { maxBytes });
-  return {
-    ok: true,
-    fileCount: list.length,
-    compact,
-    truncated: folded.truncated,
-    outputBytes: folded.outputBytes,
-    text: folded.text,
-  };
-}
-
-/**
- * 3B. Targeted multi-file line-slice reader (with optional outline header).
- */
-export async function runReadSlices({ requests = [], cwd = process.cwd(), compact = false } = {}) {
-  const list = Array.isArray(requests) ? requests.slice(0, 20) : [];
-  if (list.length === 0) {
-    return { ok: false, error: 'requests 数组不能为空' };
-  }
-  const baseCwd = path.resolve(cwd || process.cwd());
-  const maxBytes = compact ? COMPACT_MAX_BYTES : GENEROUS_MAX_BYTES;
-  const outLines = [];
-
-  for (const req of list) {
-    const rawPath = String(req?.path || '').trim();
-    if (!rawPath) continue;
-    const full = resolveSafePath(baseCwd, rawPath);
-    const rel = path.relative(baseCwd, full).replace(/\\/g, '/') || rawPath;
-    let content;
-    try {
-      content = await fs.readFile(full, 'utf8');
-    } catch (err) {
-      outLines.push(`${rel}: 读取失败 (${err?.code || err?.message})`);
-      continue;
-    }
-    const lines = content.split(/\r?\n/);
-    if (req?.outline) {
-      const { symbols } = extractFileOutline(full, content);
-      outLines.push(`== ${rel} 大纲 (${lines.length} 行) ==`);
-      symbols.slice(0, 40).forEach((s) => outLines.push(`  L${s.line} [${s.kind}] ${s.name}`));
-    }
-    const ranges = Array.isArray(req?.ranges)
-      ? req.ranges
-      : Number.isInteger(req?.startLine)
-        ? [[req.startLine, req.endLine || req.startLine + 60]]
-        : [];
-    for (const r of ranges.slice(0, 8)) {
-      const s = Math.max(1, Math.min(lines.length, Number(Array.isArray(r) ? r[0] : r?.startLine) || 1));
-      const e = Math.max(s, Math.min(lines.length, Number(Array.isArray(r) ? r[1] : r?.endLine) || s + 60));
-      outLines.push(`-- ${rel}:L${s}-L${e} --`);
-      for (let i = s - 1; i < e; i += 1) {
-        outLines.push(`${i + 1}: ${lines[i]}`);
-      }
-    }
-  }
-
-  const folded = compactTextOutput(outLines.join('\n'), { maxBytes });
-  return {
-    ok: true,
-    requestCount: list.length,
-    compact,
-    truncated: folded.truncated,
-    outputBytes: folded.outputBytes,
-    text: folded.text,
-  };
-}
-
-/**
  * Build a compact managed rules block appended to rules/AGENTS.md only for enabled boost features.
- * Returns empty string when all 3 features are OFF (+0 tokens).
+ * Returns empty string when all features are OFF (+0 tokens).
  */
 export function buildBoostRulesBlock(rawBoost) {
   const boost = normalizeBoostConfig(rawBoost);
@@ -901,16 +688,6 @@ export function buildBoostRulesBlock(rawBoost) {
       '- **打包合并做**：需要执行多处检索、多文件关联修改或多项检查时，优先使用 `boost_mcp` 批量工具合并为单次调用：`boost_batch_search({ queries })`（支持 text/regex/glob/fuzzy/只读 git）、`boost_apply_edits({ edits, verify })`（原子多文件编辑并可顺带校验）、`boost_run_checks({ commands })`（并发运行检查）。',
     );
   }
-  if (boost.outlineFirst) {
-    lines.push(
-      '- **先目录再精读**：面对超过 300 行的未知大文件，优先用 `boost_quick_outline({ paths })` 提取函数/类行号目录，再用 `boost_read_slices({ requests })` 或定向行号读取目标片段，避免盲目整文件读入上下文。',
-    );
-  }
-  if (boost.compactOutput) {
-    lines.push(
-      '- **压输出砍废话**：长日志构建或测试优先使用 `boost_compact_run({ command })`（或 `boost_run_checks`），输出自动剥离噪声并首尾折叠在 8.8 KB 内，避免大段日志撑爆上下文或落盘触发额外轮次。',
-    );
-  }
   if (boost.ttftBoost) {
     lines.push(
       '- **首字优化**：读取本地图片或截图时，优先使用 `boost_read_image({ paths })`（自动缩至 ≤1280px 并转为轻量 WebP/JPEG），避免用 `read_file` 直接把 MB 级原图塞进上下文拖慢后续每轮首字速度；多图排查完成后若继续长对话，提醒用户可按需执行 `/compact` 清掉历史图片。',
@@ -918,7 +695,7 @@ export function buildBoostRulesBlock(rawBoost) {
   }
   if (boost.auditSaver) {
     lines.push(
-      '- **防审省额度**：顺应官方白名单减少后台重复审查与静默扣额——读 1–2 个常规小文件直接用原生 `read_file`（免审直放）；多文件改动尽量合并以减少零碎 `edit_file`；命令优先执行单条无 `&&`/`;`/`|` 的 script（如 `npm test`），避免用 shell 直接改写或回退 `rules/AGENTS.md` 等高敏路径；查询审查消耗或 4× 代理风险请调用 `boost_audit_status`（勿用 shell 扫描内部日志）；仅在独立任务收尾节点建议按需开新会话或 `/compact`，不在半途频繁压缩。',
+      '- **防审省额度**：顺应官方白名单减少后台重复审查与静默扣额——读常规文件（含按行号局部精读）直接用原生 `read_file`（免审直放）；多文件改动尽量合并以减少零碎 `edit_file`；命令优先执行单条无 `&&`/`;`/`|` 的 script（如 `npm test`），避免用 shell 直接改写或回退 `rules/AGENTS.md` 等高敏路径；查询审查消耗或 4× 代理风险请调用 `boost_audit_status`（勿用 shell 扫描内部日志）。',
     );
   }
   lines.push(BOOST_RULES_END);
