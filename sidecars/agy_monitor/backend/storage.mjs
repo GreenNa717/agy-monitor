@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { atomicWriteBuffer, atomicWriteJson } from './paths.mjs';
+import { DEFAULT_BOOST_CONFIG, normalizeBoostConfig } from './boost_tools.mjs';
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig } from './proxy_manager.mjs';
 
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -195,11 +196,7 @@ function defaultPrefs() {
     antiBanMode: true,
     antiBanProfiles: {},
     liteMode: false,
-    boost: {
-      batchOps: false,
-      ttftBoost: false,
-      auditSaver: false,
-    },
+    boost: { ...DEFAULT_BOOST_CONFIG },
     proxy: { ...DEFAULT_PROXY_CONFIG },
     memoryGuard: {
       autoTrimEnabled: true,
@@ -604,12 +601,7 @@ export function createStorage(paths) {
       };
     }
 
-    const rawBoost = raw.boost && typeof raw.boost === 'object' ? raw.boost : {};
-    const boost = {
-      batchOps: rawBoost.batchOps === true,
-      ttftBoost: rawBoost.ttftBoost === true,
-      auditSaver: rawBoost.auditSaver === true,
-    };
+    const boost = normalizeBoostConfig(raw.boost);
 
     const proxy = normalizeProxyConfig(raw.proxy);
 

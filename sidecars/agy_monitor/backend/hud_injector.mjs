@@ -1118,6 +1118,30 @@ body > div:first-of-type {
   background-color: rgba(255, 255, 255, 0.06) !important;
 }
 
+/* Sidebar row hover actions: move into flex flow on hover/focus-visible/open-menu so long
+   conversation titles truncate cleanly with ellipsis instead of colliding behind icons (0px jitter). */
+.agy-sidebar-row:has(.agy-row-actions):hover .agy-row-actions,
+.agy-sidebar-row:has(.agy-row-actions):has(:focus-visible) .agy-row-actions,
+.agy-sidebar-row:has(.agy-row-actions):has([aria-expanded="true"], [data-state="open"]) .agy-row-actions {
+  position: static !important;
+  height: 1lh !important;
+  margin-right: -4px !important;
+  padding-left: 0 !important;
+  background: transparent !important;
+  background-image: none !important;
+}
+
+.agy-sidebar-row:has(.agy-row-actions):hover .agy-row-status,
+.agy-sidebar-row:has(.agy-row-actions):has(:focus-visible) .agy-row-status,
+.agy-sidebar-row:has(.agy-row-actions):has([aria-expanded="true"], [data-state="open"]) .agy-row-status {
+  display: none !important;
+}
+
+/* Hide inline hover Archive button to prevent accidental misclicks (Archive remains safely in the ⋮ menu). */
+.agy-sidebar-row .agy-row-actions [data-testid="conversation-archive-button"] {
+  display: none !important;
+}
+
 /* Frosted-Glass Composer Input (毛玻璃输入框) & User Chat Bubbles */
 .surface-composer,
 #antigravity\\.agentSidePanelInputBox {

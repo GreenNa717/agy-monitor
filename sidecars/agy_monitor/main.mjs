@@ -19,9 +19,16 @@ import {
   buildHostThemeSeedsPreview,
   inspectMarkdownSecurity,
   listKnownModels,
+  syncBoostHooks,
   syncBoostRules,
 } from './backend/config_sync.mjs';
-import { inspectAuditTelemetry, normalizeBoostConfig } from './backend/boost_tools.mjs';
+import {
+  BOOST_KEYS,
+  inspectAuditTelemetry,
+  normalizeBoostConfig,
+  readDangerGuardStatus,
+} from './backend/boost_tools.mjs';
+import { createQuotaAutoResumeWatcher } from './backend/quota_auto_resume.mjs';
 import {
   inspectProxyRuntimeStatus,
   normalizeProxyBypass,
@@ -1085,6 +1092,7 @@ export function createMonitorHandlers({
   hudPublisher = null,
   cdpBridge = null,
   quotaClient = null,
+  quotaAutoResumeWatcher = null,
   accountManager = null,
   accountDriver = null,
   memoryManager = null,
@@ -1119,6 +1127,15 @@ export function createMonitorHandlers({
       paths: resolvedPaths,
       isEnabled: isQuotaEnabledFn,
       isPassiveOnly: async () => (await getAntiBanPolicyFn()).blockActiveQuotaRpc,
+    });
+  const quotaAutoResume =
+    quotaAutoResumeWatcher ||
+    createQuotaAutoResumeWatcher({
+      paths: resolvedPaths,
+      storage: store,
+      quotaClient: quota,
+      sidecarBridge,
+      getAntiBanPolicy: (p) => getAntiBanPolicy(p),
     });
   const hud = hudPublisher || createHudTelemetryPublisher(resolvedPaths, store, cdp, quota);
   const accounts =
@@ -1875,30 +1892,37 @@ export function createMonitorHandlers({
     const current = await store.getPrefs();
     let patch;
     if (typeof data.all === 'boolean') {
-      patch = {
-        batchOps: data.all,
-        ttftBoost: data.all,
-        auditSaver: data.all,
-      };
+      patch = {};
+      for (const k of BOOST_KEYS) {
+        patch[k] = data.all;
+      }
     } else {
       const src = data.boost && typeof data.boost === 'object' ? data.boost : data;
       patch = { ...normalizeBoostConfig(current.boost) };
-      for (const k of ['batchOps', 'ttftBoost', 'auditSaver']) {
+      for (const k of BOOST_KEYS) {
         if (typeof src[k] === 'boolean') {
           patch[k] = src[k];
         }
       }
     }
     const updatedPrefs = await store.updatePrefs({ boost: patch });
-    const rulesRes = await syncBoostRules(resolvedPaths, updatedPrefs.boost).catch(() => ({
-      ok: false,
-      tokens: 0,
-    }));
+    const [rulesRes, hooksRes] = await Promise.all([
+      syncBoostRules(resolvedPaths, updatedPrefs.boost).catch(() => ({
+        ok: false,
+        tokens: 0,
+      })),
+      syncBoostHooks(resolvedPaths, updatedPrefs.boost).catch(() => ({
+        ok: false,
+        enabled: false,
+      })),
+    ]);
+    quotaAutoResume?.onConfigChanged?.(updatedPrefs.boost);
     return {
       ok: true,
       boost: updatedPrefs.boost,
       rulesSynced: Boolean(rulesRes?.ok),
       rulesTokens: Number(rulesRes?.tokens || 0),
+      hooksSynced: Boolean(hooksRes?.ok),
     };
   });
 
@@ -1909,6 +1933,33 @@ export function createMonitorHandlers({
     return inspectAuditTelemetry({
       lsLogPath: resolvedPaths.lsLogPath,
       pluginsRoot,
+    });
+  });
+
+  register('GET', '/api/boost/quota-resume-status', async () => {
+    const prefs = await store.getPrefs();
+    const st = quotaAutoResume?.getStatus?.() || {
+      ok: true,
+      pendingCount: 0,
+      nextWakeAtMs: 0,
+      nextWakeInMs: 0,
+      pending: [],
+      resumedTotal: 0,
+      supersededTotal: 0,
+      lastResumed: null,
+    };
+    return {
+      ...st,
+      enabled: Boolean(prefs?.boost?.quotaAutoResume),
+    };
+  });
+
+  register('GET', '/api/boost/danger-guard-status', async () => {
+    const prefs = await store.getPrefs();
+    return readDangerGuardStatus({
+      eventsFile: resolvedPaths.dangerGuardEventsFile,
+      hooksFile: resolvedPaths.hooksFile,
+      enabled: Boolean(prefs?.boost?.dangerGuard),
     });
   });
 
@@ -3733,6 +3784,14 @@ export async function startSidecarServer({
     },
   });
 
+  const sharedQuotaAutoResume = createQuotaAutoResumeWatcher({
+    paths,
+    storage,
+    quotaClient: sharedQuotaClient,
+    sidecarBridge: sidecarBridgeObj,
+    getAntiBanPolicy: (p) => getAntiBanPolicy(p),
+  });
+
   const sharedMemoryManager = createMemoryManager({
     paths,
     storage,
@@ -3759,6 +3818,7 @@ export async function startSidecarServer({
     hudPublisher,
     cdpBridge,
     quotaClient: sharedQuotaClient,
+    quotaAutoResumeWatcher: sharedQuotaAutoResume,
     accountManager: sharedAccountManager,
     memoryManager: sharedMemoryManager,
     getWorkerPid: () => worker.getPid?.() || 0,
@@ -3827,6 +3887,7 @@ export async function startSidecarServer({
     nativeHudWatchdogBusy = true;
     try {
       const [themes, prefs] = await Promise.all([storage.getThemes(), storage.getPrefs()]);
+      await syncBoostHooks(paths, prefs.boost).catch(() => {});
       if (getAntiBanPolicy(prefs).blockHostInject) {
         await cdpBridge.sync(themes, { antiBanBlockHostInject: true }).catch(() => {});
         await stageLiveWallpaperCss(paths, { ...themes, hostThemeMode: 'backdrop' }).catch(() => {});
@@ -3964,17 +4025,28 @@ export async function startSidecarServer({
   };
 
   onLeaderTransition = (becameLeader) => {
-    if (!startupHostEnv.hasWindowsHost || skipWorker) return;
+    if (skipWorker) return;
+    if (becameLeader) {
+      sharedQuotaAutoResume.start();
+    } else {
+      sharedQuotaAutoResume.stop();
+    }
+    if (!startupHostEnv.hasWindowsHost) return;
     if (becameLeader) {
       sharedAccountManager.startLifecycleWatcher({ intervalMs: 5000 });
       sharedMemoryManager.startAutoGuard();
       void runLeaderStartupSync();
     } else {
+      sharedQuotaAutoResume.stop();
       sharedAccountManager.stopLifecycleWatcher();
       sharedMemoryManager.stopAutoGuard();
       cdpBridge.relinquish?.();
     }
   };
+
+  if (!skipWorker && leaderLease.isLeader()) {
+    sharedQuotaAutoResume.start();
+  }
 
   if (!skipWorker && startupHostEnv.hasWindowsHost) {
     if (leaderLease.isLeader()) {

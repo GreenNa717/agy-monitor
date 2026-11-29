@@ -1,9 +1,13 @@
 /**
  * "增强" (Boost) Tab Hub:
- * - Three independent opt-in AI acceleration toggles (ALL OFF by default):
- *   1. batchOps   ("打包合并做")
- *   2. ttftBoost  ("首字优化")
- *   3. auditSaver ("防审省额度")
+ * - Seven independent opt-in AI acceleration & safety toggles (ALL OFF by default):
+ *   1. batchOps        ("打包合并做")
+ *   2. ttftBoost       ("首字优化")
+ *   3. auditSaver      ("防审省额度")
+ *   4. quotaAutoResume ("额度重置续跑")
+ *   5. codeDiscipline  ("工程纪律")
+ *   6. nativeFastIo    ("原生少回合")
+ *   7. dangerGuard     ("防误删护栏")
  * - Top bar with one-click Enable All / Disable All buttons.
  * - Each row stays ultra-clean (<= 30 chars) with a dedicated small info button:
  *   hover -> side mini preview card; click -> fullscreen detail modal (<= 100 chars).
@@ -35,9 +39,56 @@ export const BOOST_ITEMS = Object.freeze([
       "启用后引导 AI 顺应官方白名单：常规读文件直走原生工具、少拼复杂管道命令、避开高敏规则误报，并提供 4× 自定义代理自检与后台三级审查消耗监测，减少静默扣额。",
     hasLiveAudit: true,
   }),
+  Object.freeze({
+    key: "quotaAutoResume",
+    title: "额度重置续跑",
+    shortDesc: "撞墙暂停后等额度恢复自动唤醒续跑",
+    intro:
+      "单账号跑长任务撞 5h/周额度上限暂停后，静默盯着重置倒计时；窗口一恢复且确认有余量，自动唤醒原会话继续干活。仅读本地状态与官方配额，零切号零封号风险。",
+    runtimeMode: "quotaResume",
+  }),
+  Object.freeze({
+    key: "codeDiscipline",
+    title: "工程纪律",
+    shortDesc: "先读后改、跑测交差，杜绝过度防御写废话",
+    intro:
+      "纯规则开关（零 MCP、零审查开销）：强制 AI 改代码前先读源码、改完拿实测输出交差，同时抑制盲目兜底、多余校验与过度设计，少返工更省额度。",
+  }),
+  Object.freeze({
+    key: "nativeFastIo",
+    title: "原生少回合",
+    shortDesc: "纯规则优化原生读查习惯，少走回合少等审",
+    intro:
+      "零 MCP、零 Hook 纯规则提速：引导 AI 并行读查文件、一次看够上下文、合并邻近修改并简短直答，全程走原生白名单工具减少来回回合与审查等待。",
+  }),
+  Object.freeze({
+    key: "dangerGuard",
+    title: "防误删护栏",
+    shortDesc: "本地秒级拦截高危删库强推与密钥泄露命令",
+    intro:
+      "纯本地 PreToolUse 钩子，零 Token 消耗、零云端延迟：执行命令前毫秒级拦截 rm -rf 误删、git reset --hard、强推分支及敏感密钥外传等不可逆操作。",
+    runtimeMode: "dangerGuard",
+  }),
 ]);
 
 const BOOST_ITEM_BY_KEY = new Map(BOOST_ITEMS.map((item) => [item.key, item]));
+
+function createDefaultBoostState(fill = false) {
+  const out = {};
+  for (const item of BOOST_ITEMS) {
+    out[item.key] = Boolean(fill);
+  }
+  return out;
+}
+
+function normalizeClientBoost(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const item of BOOST_ITEMS) {
+    out[item.key] = src[item.key] === true;
+  }
+  return out;
+}
 
 function getBoostAssetUrl(assetId) {
   const params = new URLSearchParams({
@@ -77,15 +128,20 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   const auditS2ValEl = document.getElementById("boostAuditS2Val");
   const auditS3ValEl = document.getElementById("boostAuditS3Val");
   const auditSummaryEl = document.getElementById("boostAuditSummary");
+  const runtimePanelEl = document.getElementById("boostDetailRuntime");
+  const runtimeTitleEl = document.getElementById("boostRuntimeTitle");
+  const runtimeBadgeEl = document.getElementById("boostRuntimeBadge");
+  const runtimeRefreshBtn = document.getElementById("boostRuntimeRefreshBtn");
+  const runtimeLabel1El = document.getElementById("boostRuntimeLabel1");
+  const runtimeVal1El = document.getElementById("boostRuntimeVal1");
+  const runtimeLabel2El = document.getElementById("boostRuntimeLabel2");
+  const runtimeVal2El = document.getElementById("boostRuntimeVal2");
+  const runtimeSummaryEl = document.getElementById("boostRuntimeSummary");
   const modalToggleBtn = document.getElementById("boostDetailToggleBtn");
   const modalCloseBtn = document.getElementById("boostDetailCloseBtn");
 
   const state = {
-    boost: {
-      batchOps: false,
-      ttftBoost: false,
-      auditSaver: false,
-    },
+    boost: createDefaultBoostState(false),
     busy: false,
     hoveredKey: "",
     modalKey: "",
@@ -93,6 +149,7 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
 
   let hoverHideTimer = null;
   let auditReqSeq = 0;
+  let runtimeReqSeq = 0;
   let destroyed = false;
   const cleanups = [];
 
@@ -215,6 +272,121 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     }
   }
 
+  function formatCountdownMs(ms) {
+    const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+    if (totalSec <= 0) return "即将检测";
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    if (h > 0) return `${h}h ${m}m 后`;
+    if (m > 0) return `${m}m ${s}s 后`;
+    return `${s}s 后`;
+  }
+
+  function renderRuntimeData(mode, data) {
+    if (!runtimePanelEl || !data || typeof data !== "object") return;
+    if (mode === "quotaResume") {
+      if (runtimeTitleEl) runtimeTitleEl.textContent = "自动续跑队列状态";
+      const pendingCount = Number(data.pendingCount || 0);
+      const resumedTotal = Number(data.resumedTotal || 0);
+      const supersededTotal = Number(data.supersededTotal || 0);
+      const on = Boolean(data.enabled);
+      if (runtimeBadgeEl) {
+        runtimeBadgeEl.textContent = !on ? "已关闭" : pendingCount > 0 ? "等待重置" : "值守中";
+        runtimeBadgeEl.className = `other-status-pill ${!on ? "is-muted" : pendingCount > 0 ? "is-warn" : "is-on"}`;
+      }
+      if (runtimeLabel1El) runtimeLabel1El.textContent = "待唤醒会话";
+      if (runtimeVal1El) {
+        runtimeVal1El.textContent =
+          pendingCount > 0
+            ? `${pendingCount} 个 · ${formatCountdownMs(data.nextWakeInMs)}`
+            : "0 个";
+      }
+      if (runtimeLabel2El) runtimeLabel2El.textContent = "累计自动续跑";
+      if (runtimeVal2El) {
+        runtimeVal2El.textContent =
+          supersededTotal > 0
+            ? `${resumedTotal} 次 (人工接管 ${supersededTotal})`
+            : `${resumedTotal} 次`;
+      }
+      if (runtimeSummaryEl) {
+        if (pendingCount > 0 && Array.isArray(data.pending) && data.pending[0]) {
+          const top = data.pending[0];
+          const label = top.title || top.convId.slice(0, 8);
+          runtimeSummaryEl.textContent = `已锁定「${label}」，将在额度重置后自动唤醒继续执行。`;
+        } else if (data.lastResumed) {
+          const label = data.lastResumed.title || String(data.lastResumed.convId || "").slice(0, 8);
+          runtimeSummaryEl.textContent = data.lastResumed.ok
+            ? `最近已自动唤醒「${label}」继续干活。`
+            : `最近尝试唤醒「${label}」失败：${data.lastResumed.error || "未知原因"}`;
+        } else {
+          runtimeSummaryEl.textContent = on
+            ? "当前无撞墙暂停会话；遇到 5h/周额度耗尽报错后会自动登记值守。"
+            : "尚未启用；开启后将在后台静默监听额度耗尽并在重置时自动续跑。";
+        }
+      }
+      return;
+    }
+
+    if (mode === "dangerGuard") {
+      if (runtimeTitleEl) runtimeTitleEl.textContent = "本地防误删护栏状态";
+      const on = Boolean(data.enabled);
+      const hookReady = Boolean(data.hookEnabledInFile);
+      const blockedCount = Number(data.blockedCount || 0);
+      const askedCount = Number(data.askedCount || 0);
+      if (runtimeBadgeEl) {
+        runtimeBadgeEl.textContent = !on ? "已关闭" : hookReady ? "护栏生效中" : "已开启";
+        runtimeBadgeEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      }
+      if (runtimeLabel1El) runtimeLabel1El.textContent = "硬拦截 (deny)";
+      if (runtimeVal1El) runtimeVal1El.textContent = `${blockedCount} 次`;
+      if (runtimeLabel2El) runtimeLabel2El.textContent = "强确认 (force_ask)";
+      if (runtimeVal2El) runtimeVal2El.textContent = `${askedCount} 次`;
+      if (runtimeSummaryEl) {
+        const latest = Array.isArray(data.recent) && data.recent[0] ? data.recent[0] : null;
+        if (latest) {
+          runtimeSummaryEl.textContent = `最近命中：${latest.summary || latest.ruleId}（${latest.commandPreview || ""}）`;
+        } else {
+          runtimeSummaryEl.textContent = on
+            ? "护栏待命中；普通命令直接放行，高危删改强制确认，毁灭性命令直接拦截。"
+            : "尚未启用；开启后在每次 run_command 前毫秒级本机校验，零 Token 消耗。";
+        }
+      }
+    }
+  }
+
+  async function loadRuntimeStatus(mode, expectedKey) {
+    if (!runtimePanelEl || typeof apiFetch !== "function" || destroyed) return;
+    const endpoint =
+      mode === "quotaResume"
+        ? "/api/boost/quota-resume-status"
+        : mode === "dangerGuard"
+          ? "/api/boost/danger-guard-status"
+          : "";
+    if (!endpoint) return;
+    const seq = ++runtimeReqSeq;
+    if (runtimeRefreshBtn) runtimeRefreshBtn.disabled = true;
+    if (runtimeBadgeEl) {
+      runtimeBadgeEl.textContent = "检测中";
+      runtimeBadgeEl.className = "other-status-pill is-muted";
+    }
+    try {
+      const res = await apiFetch(endpoint, { method: "GET" });
+      const data = await res?.json?.().catch(() => null);
+      if (destroyed || seq !== runtimeReqSeq || state.modalKey !== expectedKey) return;
+      if (res?.ok && data?.ok) {
+        renderRuntimeData(mode, data);
+      } else if (runtimeSummaryEl) {
+        runtimeSummaryEl.textContent = data?.error || "暂无法读取本机状态";
+      }
+    } catch {
+      if (destroyed || seq !== runtimeReqSeq || state.modalKey !== expectedKey) return;
+      if (runtimeSummaryEl) runtimeSummaryEl.textContent = "暂无法读取本机状态";
+    } finally {
+      if (runtimeRefreshBtn && seq === runtimeReqSeq) runtimeRefreshBtn.disabled = false;
+    }
+  }
+
   function renderModalContent(key) {
     const item = BOOST_ITEM_BY_KEY.get(key);
     if (!item) return;
@@ -245,6 +417,9 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     }
     if (auditPanelEl) {
       auditPanelEl.hidden = !item.hasLiveAudit;
+    }
+    if (runtimePanelEl) {
+      runtimePanelEl.hidden = !item.runtimeMode;
     }
     if (modalStatusEl) {
       modalStatusEl.textContent = on ? "已启用" : "已关闭";
@@ -336,6 +511,9 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     if (item.hasLiveAudit) {
       void loadAuditStatus();
     }
+    if (item.runtimeMode) {
+      void loadRuntimeStatus(item.runtimeMode, key);
+    }
   }
 
   function closeFullscreenModal() {
@@ -347,11 +525,7 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     if (state.busy || destroyed) return;
     const prev = { ...state.boost };
     if (typeof payload.all === "boolean") {
-      state.boost = {
-        batchOps: payload.all,
-        ttftBoost: payload.all,
-        auditSaver: payload.all,
-      };
+      state.boost = createDefaultBoostState(payload.all);
     } else {
       state.boost = { ...state.boost, ...payload };
     }
@@ -362,14 +536,14 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       const res = await postBoost(payload);
       if (destroyed) return;
       if (res?.boost && typeof res.boost === "object") {
-        state.boost = {
-          batchOps: res.boost.batchOps === true,
-          ttftBoost: res.boost.ttftBoost === true,
-          auditSaver: res.boost.auditSaver === true,
-        };
+        state.boost = normalizeClientBoost(res.boost);
       }
       onBoostChange?.(state.boost, res);
       if (toastMessage) onToast?.(toastMessage, "success");
+      const activeItem = state.modalKey ? BOOST_ITEM_BY_KEY.get(state.modalKey) : null;
+      if (activeItem?.runtimeMode && modalEl && !modalEl.hidden) {
+        void loadRuntimeStatus(activeItem.runtimeMode, state.modalKey);
+      }
     } catch (err) {
       if (destroyed) return;
       state.boost = prev;
@@ -470,6 +644,17 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     cleanups.push(() => auditRefreshBtn.removeEventListener("click", onAuditRefresh));
   }
 
+  if (runtimeRefreshBtn) {
+    const onRuntimeRefresh = () => {
+      const item = state.modalKey ? BOOST_ITEM_BY_KEY.get(state.modalKey) : null;
+      if (item?.runtimeMode) {
+        void loadRuntimeStatus(item.runtimeMode, state.modalKey);
+      }
+    };
+    runtimeRefreshBtn.addEventListener("click", onRuntimeRefresh);
+    cleanups.push(() => runtimeRefreshBtn.removeEventListener("click", onRuntimeRefresh));
+  }
+
   if (modalCloseBtn) {
     const onClose = () => closeFullscreenModal();
     modalCloseBtn.addEventListener("click", onClose);
@@ -514,12 +699,7 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   return {
     updateFromPreferences(prefs) {
       if (!prefs || typeof prefs !== "object") return;
-      const b = prefs.boost && typeof prefs.boost === "object" ? prefs.boost : {};
-      state.boost = {
-        batchOps: b.batchOps === true,
-        ttftBoost: b.ttftBoost === true,
-        auditSaver: b.auditSaver === true,
-      };
+      state.boost = normalizeClientBoost(prefs.boost);
       render();
     },
     setTabActive(active) {

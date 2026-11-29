@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
-import { atomicWriteText } from './paths.mjs';
-import { mergeBoostRulesIntoContent } from './boost_tools.mjs';
+import { atomicWriteJson, atomicWriteText } from './paths.mjs';
+import { mergeBoostRulesIntoContent, normalizeBoostConfig } from './boost_tools.mjs';
 import { BUILTIN_PRESETS, RULES_MAX_BYTES, estimateTokens, getBuiltinPresetById } from './presets_builtin.mjs';
 import { HEX_COLOR_RE } from './storage.mjs';
 
@@ -258,6 +258,69 @@ export async function syncBoostRules(paths, boost) {
     bytes: inspection.bytes,
     tokens: estimateTokens(inspection.sanitized),
   };
+}
+
+const DANGER_GUARD_HOOK_KEY = 'agy-danger-guard';
+const DANGER_GUARD_HOOK_TEMPLATE = Object.freeze({
+  enabled: false,
+  PreToolUse: [
+    {
+      matcher: 'run_command',
+      hooks: [
+        {
+          type: 'command',
+          command: 'node ./hooks/danger_guard_hook.mjs',
+          timeout: 5,
+        },
+      ],
+    },
+  ],
+});
+
+/**
+ * Synchronize the `agy-danger-guard` PreToolUse hook enabled state inside `hooks.json`
+ * while preserving all other hook entries untouched.
+ */
+export async function syncBoostHooks(paths, boost) {
+  const hooksFile = paths?.hooksFile;
+  if (!hooksFile) {
+    return { ok: false, enabled: false, reason: 'missing_hooks_path' };
+  }
+  const wantEnabled = normalizeBoostConfig(boost).dangerGuard === true;
+  let doc = {};
+  let existed = false;
+  try {
+    const raw = await fs.readFile(hooksFile, 'utf8');
+    existed = true;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      doc = parsed;
+    }
+  } catch {
+    existed = false;
+  }
+
+  if (!existed && !wantEnabled) {
+    return { ok: true, enabled: false, hooksFile, skipped: true };
+  }
+
+  const prevEntry = doc[DANGER_GUARD_HOOK_KEY];
+  const prevEnabled = Boolean(prevEntry && prevEntry.enabled !== false);
+  if (existed && prevEntry && prevEnabled === wantEnabled) {
+    return { ok: true, enabled: wantEnabled, hooksFile, unchanged: true };
+  }
+
+  const nextEntry =
+    prevEntry && typeof prevEntry === 'object'
+      ? { ...prevEntry, enabled: wantEnabled }
+      : { ...DANGER_GUARD_HOOK_TEMPLATE, enabled: wantEnabled };
+
+  const nextDoc = {
+    ...doc,
+    [DANGER_GUARD_HOOK_KEY]: nextEntry,
+  };
+  await atomicWriteJson(hooksFile, nextDoc);
+  return { ok: true, enabled: wantEnabled, hooksFile };
 }
 
 function relativeLuminance(hex) {

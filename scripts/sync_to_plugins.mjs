@@ -113,7 +113,25 @@ export function syncPluginToConfig({
   for (const rel of ROOT_FILES) {
     const fromPath = path.join(src, rel);
     if (!fs.existsSync(fromPath)) continue;
-    fs.copyFileSync(fromPath, path.join(dest, rel));
+    const toPath = path.join(dest, rel);
+    if (rel === 'hooks.json' && fs.existsSync(toPath)) {
+      try {
+        const srcDoc = JSON.parse(fs.readFileSync(fromPath, 'utf8'));
+        const prevDoc = JSON.parse(fs.readFileSync(toPath, 'utf8'));
+        if (
+          srcDoc?.['agy-danger-guard'] &&
+          typeof prevDoc?.['agy-danger-guard']?.enabled === 'boolean'
+        ) {
+          srcDoc['agy-danger-guard'].enabled = prevDoc['agy-danger-guard'].enabled;
+          fs.writeFileSync(toPath, `${JSON.stringify(srcDoc, null, 2)}\n`, 'utf8');
+          copied.push(rel);
+          continue;
+        }
+      } catch {
+        // Fallback to plain copy if either hooks.json is unreadable
+      }
+    }
+    fs.copyFileSync(fromPath, toPath);
     copied.push(rel);
   }
 

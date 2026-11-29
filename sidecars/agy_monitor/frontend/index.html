@@ -1246,7 +1246,7 @@
           <div class="boost-toolbar">
             <div class="boost-toolbar-left">
               <span class="boost-toolbar-title">增强</span>
-              <span class="other-status-pill is-muted" id="boostCountBadge">0/3</span>
+              <span class="other-status-pill is-muted" id="boostCountBadge">0/7</span>
             </div>
             <div class="boost-toolbar-actions">
               <button class="theme-pill-btn is-primary" id="boostEnableAllBtn" type="button">全部启用</button>
@@ -1332,6 +1332,110 @@
                 </label>
               </div>
             </div>
+
+            <div class="boost-row" role="listitem" data-boost-row="quotaAutoResume">
+              <div class="boost-row-text">
+                <span class="boost-row-title">额度重置续跑</span>
+                <span class="boost-row-desc">撞墙暂停后等额度恢复自动唤醒续跑</span>
+              </div>
+              <div class="boost-row-controls">
+                <button
+                  class="boost-info-btn"
+                  type="button"
+                  data-boost-info="quotaAutoResume"
+                  aria-label="查看「额度重置续跑」介绍"
+                  title="移入预览，点击查看队列状态与介绍"
+                >?</button>
+                <label class="other-switch">
+                  <input
+                    type="checkbox"
+                    id="boostToggleQuotaAutoResume"
+                    data-boost-toggle="quotaAutoResume"
+                    aria-checked="false"
+                    aria-label="启用额度重置续跑"
+                  />
+                  <span class="other-switch-slider" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="boost-row" role="listitem" data-boost-row="codeDiscipline">
+              <div class="boost-row-text">
+                <span class="boost-row-title">工程纪律</span>
+                <span class="boost-row-desc">先读后改、跑测交差，杜绝过度防御写废话</span>
+              </div>
+              <div class="boost-row-controls">
+                <button
+                  class="boost-info-btn"
+                  type="button"
+                  data-boost-info="codeDiscipline"
+                  aria-label="查看「工程纪律」介绍"
+                  title="移入预览，点击全屏查看"
+                >?</button>
+                <label class="other-switch">
+                  <input
+                    type="checkbox"
+                    id="boostToggleCodeDiscipline"
+                    data-boost-toggle="codeDiscipline"
+                    aria-checked="false"
+                    aria-label="启用工程纪律"
+                  />
+                  <span class="other-switch-slider" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="boost-row" role="listitem" data-boost-row="nativeFastIo">
+              <div class="boost-row-text">
+                <span class="boost-row-title">原生少回合</span>
+                <span class="boost-row-desc">纯规则优化原生读查习惯，少走回合少等审</span>
+              </div>
+              <div class="boost-row-controls">
+                <button
+                  class="boost-info-btn"
+                  type="button"
+                  data-boost-info="nativeFastIo"
+                  aria-label="查看「原生少回合」介绍"
+                  title="移入预览，点击全屏查看"
+                >?</button>
+                <label class="other-switch">
+                  <input
+                    type="checkbox"
+                    id="boostToggleNativeFastIo"
+                    data-boost-toggle="nativeFastIo"
+                    aria-checked="false"
+                    aria-label="启用原生少回合"
+                  />
+                  <span class="other-switch-slider" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="boost-row" role="listitem" data-boost-row="dangerGuard">
+              <div class="boost-row-text">
+                <span class="boost-row-title">防误删护栏</span>
+                <span class="boost-row-desc">本地秒级拦截高危删库强推与密钥泄露命令</span>
+              </div>
+              <div class="boost-row-controls">
+                <button
+                  class="boost-info-btn"
+                  type="button"
+                  data-boost-info="dangerGuard"
+                  aria-label="查看「防误删护栏」介绍"
+                  title="移入预览，点击查看拦截记录与介绍"
+                >?</button>
+                <label class="other-switch">
+                  <input
+                    type="checkbox"
+                    id="boostToggleDangerGuard"
+                    data-boost-toggle="dangerGuard"
+                    aria-checked="false"
+                    aria-label="启用防误删护栏"
+                  />
+                  <span class="other-switch-slider" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
           </div>
         </div>
       </main>
@@ -1394,6 +1498,26 @@
               </div>
             </div>
             <p class="boost-audit-summary" id="boostAuditSummary">正在读取本机只读遥测…</p>
+          </section>
+          <section class="boost-detail-audit" id="boostDetailRuntime" aria-label="增强运行状态" hidden>
+            <div class="boost-audit-head">
+              <div class="boost-audit-head-left">
+                <span class="boost-audit-title" id="boostRuntimeTitle">实时运行状态</span>
+                <span class="other-status-pill is-muted" id="boostRuntimeBadge">检测中</span>
+              </div>
+              <button class="theme-pill-btn boost-audit-refresh" id="boostRuntimeRefreshBtn" type="button">刷新</button>
+            </div>
+            <div class="boost-audit-grid">
+              <div class="boost-audit-stat">
+                <span class="boost-audit-label" id="boostRuntimeLabel1">状态指标</span>
+                <span class="boost-audit-value" id="boostRuntimeVal1">--</span>
+              </div>
+              <div class="boost-audit-stat">
+                <span class="boost-audit-label" id="boostRuntimeLabel2">累计统计</span>
+                <span class="boost-audit-value" id="boostRuntimeVal2">--</span>
+              </div>
+            </div>
+            <p class="boost-audit-summary" id="boostRuntimeSummary">正在读取本机状态…</p>
           </section>
         </div>
         <div class="boost-detail-foot">

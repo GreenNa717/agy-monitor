@@ -819,6 +819,10 @@ test('hud_injector: non-lite sticky CSS avoids overflow:clip, uses clip-path on 
   assert.match(darkCss, /html\.light[\s\S]*?--agy-host-canvas-bg:/);
   assert.match(darkCss, /html\.light[\s\S]*?--agy-host-sidebar-bg:/);
   assert.match(darkCss, /html\.light[\s\S]*?--agy-host-sticky-sidebar-veil:/);
+  assert.match(darkCss, /\.agy-sidebar-row:has\(\.agy-row-actions\):hover \.agy-row-actions[\s\S]*?position:\s*static\s*!important/);
+  assert.match(darkCss, /\.agy-sidebar-row:has\(\.agy-row-actions\):hover \.agy-row-status[\s\S]*?display:\s*none\s*!important/);
+  assert.match(darkCss, /\.agy-sidebar-row \.agy-row-actions \[data-testid="conversation-archive-button"\][\s\S]*?display:\s*none\s*!important/);
+  assert.doesNotMatch(darkCss, /\.agy-sidebar-row[^}]*:focus-within/, 'avoid :focus-within blank gap after mouse click');
 
   const lightCss = buildHostWallpaperCss(lightThemes, marker, { liteMode: false });
   assert.doesNotMatch(lightCss, /overflow:\s*clip/);

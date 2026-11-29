@@ -1,8 +1,12 @@
 /**
  * Zero-dependency Boost tools engine for AGY Console ("增强" Tab):
- * 1. batchOps   - Batched multi-query search, atomic multi-file edits (+ verify), concurrent checks
- * 2. ttftBoost  - Local image WebP/JPEG downscaling & compression to cut Gemini TTFT
- * 3. auditSaver - Read-only Stage 1/2/3 safety-review telemetry & 4x custom-agent risk monitor
+ * 1. batchOps        - Batched multi-query search, atomic multi-file edits (+ verify), concurrent checks
+ * 2. ttftBoost       - Local image WebP/JPEG downscaling & compression to cut Gemini TTFT
+ * 3. auditSaver      - Read-only Stage 1/2/3 safety-review telemetry & 4x custom-agent risk monitor
+ * 4. quotaAutoResume - Single-account quota reset auto-resume watcher (zero-ban-risk)
+ * 5. codeDiscipline  - Pure-rule engineering discipline (read-before-edit, evidence-backed, anti-overdefense)
+ * 6. nativeFastIo    - Pure-rule native read/search batching for fewer turns & less review waiting
+ * 7. dangerGuard     - Local PreToolUse destructive command & secret exfiltration guard
  *
  * All features default to OFF (zero overhead until explicitly enabled by the user).
  */
@@ -14,10 +18,24 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+export const BOOST_KEYS = Object.freeze([
+  'batchOps',
+  'ttftBoost',
+  'auditSaver',
+  'quotaAutoResume',
+  'codeDiscipline',
+  'nativeFastIo',
+  'dangerGuard',
+]);
+
 export const DEFAULT_BOOST_CONFIG = Object.freeze({
   batchOps: false,
   ttftBoost: false,
   auditSaver: false,
+  quotaAutoResume: false,
+  codeDiscipline: false,
+  nativeFastIo: false,
+  dangerGuard: false,
 });
 
 export const COMPACT_MAX_BYTES = 8800;
@@ -75,12 +93,21 @@ export function normalizeBoostConfig(raw) {
     batchOps: raw.batchOps === true,
     ttftBoost: raw.ttftBoost === true,
     auditSaver: raw.auditSaver === true,
+    quotaAutoResume: raw.quotaAutoResume === true,
+    codeDiscipline: raw.codeDiscipline === true,
+    nativeFastIo: raw.nativeFastIo === true,
+    dangerGuard: raw.dangerGuard === true,
   };
 }
 
 export function hasAnyBoostEnabled(boost) {
   const b = normalizeBoostConfig(boost);
-  return b.batchOps || b.ttftBoost || b.auditSaver;
+  return BOOST_KEYS.some((k) => b[k] === true);
+}
+
+export function hasAnyBoostRuleEnabled(boost) {
+  const b = normalizeBoostConfig(boost);
+  return b.batchOps || b.ttftBoost || b.auditSaver || b.codeDiscipline || b.nativeFastIo;
 }
 
 /**
@@ -677,7 +704,7 @@ export async function runChecks({
  */
 export function buildBoostRulesBlock(rawBoost) {
   const boost = normalizeBoostConfig(rawBoost);
-  if (!hasAnyBoostEnabled(boost)) return '';
+  if (!hasAnyBoostRuleEnabled(boost)) return '';
 
   const lines = [
     BOOST_RULES_START,
@@ -696,6 +723,16 @@ export function buildBoostRulesBlock(rawBoost) {
   if (boost.auditSaver) {
     lines.push(
       '- **防审省额度**：顺应官方白名单减少后台重复审查与静默扣额——读常规文件（含按行号局部精读）直接用原生 `read_file`（免审直放）；多文件改动尽量合并以减少零碎 `edit_file`；命令优先执行单条无 `&&`/`;`/`|` 的 script（如 `npm test`），避免用 shell 直接改写或回退 `rules/AGENTS.md` 等高敏路径；查询审查消耗或 4× 代理风险请调用 `boost_audit_status`（勿用 shell 扫描内部日志）。',
+    );
+  }
+  if (boost.codeDiscipline) {
+    lines.push(
+      '- **工程纪律（先读后改 · 实证交付 · 反过度防御）**：改动文件前先读真实源码，禁止凭记忆盲改；严禁为局部改动堆砌未被要求的抽象层、冗余兜底、过度校验或假数据；声称完成前须给出真实运行/测试结果，未验证项如实说明。',
+    );
+  }
+  if (boost.nativeFastIo) {
+    lines.push(
+      '- **原生少回合提速**：尽量在同一回合并行发起互不依赖的只读查询与文件读取，避免拆成多轮往返；中等文件直接一次读够目标区间，少反复小段试探；同一文件邻近修改合并处理，结论直给重点不铺垫废话。',
     );
   }
   lines.push(BOOST_RULES_END);
@@ -1509,4 +1546,43 @@ export function readBoostConfigSync(prefsFile) {
   } catch {
     return { ...DEFAULT_BOOST_CONFIG };
   }
+}
+
+export function readDangerGuardStatus({ eventsFile, hooksFile, enabled = false } = {}) {
+  let hookEnabledInFile = false;
+  if (hooksFile && fsSync.existsSync(hooksFile)) {
+    try {
+      const parsedHooks = JSON.parse(fsSync.readFileSync(hooksFile, 'utf8'));
+      const entry = parsedHooks?.['agy-danger-guard'];
+      hookEnabledInFile = Boolean(entry && entry.enabled !== false);
+    } catch {
+      hookEnabledInFile = false;
+    }
+  }
+  let blockedCount = 0;
+  let askedCount = 0;
+  let recent = [];
+  let updatedAtMs = 0;
+  if (eventsFile && fsSync.existsSync(eventsFile)) {
+    try {
+      const parsed = JSON.parse(fsSync.readFileSync(eventsFile, 'utf8'));
+      blockedCount = Math.max(0, Number(parsed?.blockedCount) || 0);
+      askedCount = Math.max(0, Number(parsed?.askedCount) || 0);
+      updatedAtMs = Math.max(0, Number(parsed?.updatedAtMs) || 0);
+      if (Array.isArray(parsed?.recent)) {
+        recent = parsed.recent.slice(0, 10);
+      }
+    } catch {
+      // ignore malformed event file
+    }
+  }
+  return {
+    ok: true,
+    enabled: Boolean(enabled),
+    hookEnabledInFile,
+    blockedCount,
+    askedCount,
+    updatedAtMs,
+    recent,
+  };
 }

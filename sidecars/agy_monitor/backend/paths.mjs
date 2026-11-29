@@ -106,6 +106,12 @@ export function resolvePaths(overrides = {}) {
       overrides.agentsMdPath ||
       path.join(pluginRoot, 'rules', 'AGENTS.md'),
   );
+  const hooksFile = path.resolve(
+    overrides.hooksFile ||
+      (overrides.appDataDir && !overrides.pluginRoot
+        ? path.join(pluginDataDir, 'hooks.json')
+        : path.join(pluginRoot, 'hooks.json')),
+  );
   const hostConfigJson = path.resolve(
     overrides.hostConfigJson ||
       overrides.hostConfigPath ||
@@ -122,6 +128,7 @@ export function resolvePaths(overrides = {}) {
     rulesDir: path.join(pluginRoot, 'rules'),
     rulesFile,
     agentsMdPath: rulesFile,
+    hooksFile,
     assetsDir: path.resolve(overrides.assetsDir || path.join(pluginRoot, 'assets')),
     wallpapersDir: path.resolve(overrides.wallpapersDir || path.join(pluginRoot, 'assets', 'wallpapers')),
     frontendDir: path.resolve(overrides.frontendDir || path.join(pluginRoot, 'sidecars', SIDECAR_NAME, 'frontend')),
@@ -184,6 +191,8 @@ export function resolvePaths(overrides = {}) {
     cdpLauncherCmd: path.join(pluginDataDir, '启动_Antigravity_高清壁纸模式_CDP.cmd'),
     cdpShortcutLnk: path.join(pluginDataDir, 'Antigravity (高清壁纸).lnk'),
     userPrefsFile: path.join(pluginDataDir, 'user_prefs.json'),
+    quotaAutoResumeFile: path.join(pluginDataDir, 'quota_auto_resume.json'),
+    dangerGuardEventsFile: path.join(pluginDataDir, 'danger_guard_events.json'),
     sessionsMetaFile: path.join(pluginDataDir, 'sessions_meta.json'),
     themesFile: path.join(pluginDataDir, 'themes.json'),
     customPresetsFile: path.join(pluginDataDir, 'presets_custom.json'),
