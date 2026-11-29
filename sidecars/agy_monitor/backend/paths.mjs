@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -282,4 +282,29 @@ export async function atomicWriteText(filePath, text) {
 export async function atomicWriteJson(filePath, obj) {
   const serialized = `${JSON.stringify(obj, null, 2)}\n`;
   await atomicWriteText(filePath, serialized);
+}
+
+/**
+ * Determine whether `argvPath` (typically `process.argv[1]`) points to the same
+ * script as `moduleUrlOrPath` (`import.meta.url` or `__filename`), resolving
+ * Windows NTFS Junctions, symlinks, and win32 drive-letter casing.
+ */
+export function isSameEntrypoint(argvPath, moduleUrlOrPath) {
+  if (typeof argvPath !== 'string' || !argvPath.trim()) return false;
+  if (typeof moduleUrlOrPath !== 'string' || !moduleUrlOrPath.trim()) return false;
+  const modulePath = moduleUrlOrPath.startsWith('file://')
+    ? fileURLToPath(moduleUrlOrPath)
+    : path.resolve(moduleUrlOrPath);
+  const candidatePath = path.resolve(argvPath);
+  try {
+    const resolvedArgv = realpathSync(candidatePath);
+    const resolvedSelf = realpathSync(modulePath);
+    return process.platform === 'win32'
+      ? resolvedArgv.toLowerCase() === resolvedSelf.toLowerCase()
+      : resolvedArgv === resolvedSelf;
+  } catch {
+    return process.platform === 'win32'
+      ? candidatePath.toLowerCase() === modulePath.toLowerCase()
+      : candidatePath === modulePath;
+  }
 }

@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { resolvePaths } from './paths.mjs';
+import { isSameEntrypoint, resolvePaths } from './paths.mjs';
 import {
   inspectAuditTelemetry,
   normalizeBoostConfig,
@@ -481,7 +481,7 @@ async function runStdioServer() {
   });
 }
 
-const isEntrypoint = Boolean(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
+const isEntrypoint = isSameEntrypoint(process.argv[1], import.meta.url);
 if (isEntrypoint) {
   runStdioServer().catch((err) => {
     process.stderr.write(`[boost_mcp] fatal: ${err?.message || err}\n`);

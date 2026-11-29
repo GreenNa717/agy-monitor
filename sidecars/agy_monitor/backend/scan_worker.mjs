@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
-import { resolvePaths } from './paths.mjs';
+import { isSameEntrypoint, resolvePaths } from './paths.mjs';
 
 const RETRY_ERRORS = new Set(['EBUSY', 'EACCES', 'EPERM']);
 const RETRY_DELAYS_MS = [25, 60, 140, 300];
@@ -1694,9 +1694,7 @@ async function runWorkerMain() {
   }
 }
 
-const isEntrypoint =
-  typeof process.argv[1] === 'string' &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+const isEntrypoint = isSameEntrypoint(process.argv[1], import.meta.url);
 const isWorkerThreadEntry =
   !isMainThread &&
   Boolean(parentPort) &&

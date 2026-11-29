@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-import { resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
+import { isSameEntrypoint, resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
 import { createStorage } from '../sidecars/agy_monitor/backend/storage.mjs';
 import { BUILTIN_PRESETS, estimateTokens } from '../sidecars/agy_monitor/backend/presets_builtin.mjs';
 import {
@@ -41,6 +42,34 @@ test('resolvePaths supports full test isolation away from real user home config'
   assert.ok(paths.rulesFile.startsWith(pluginRoot));
   assert.equal(paths.hostConfigPath, paths.hostConfigJson);
   assert.equal(paths.agentsMdPath, paths.rulesFile);
+});
+
+test('isSameEntrypoint resolves Windows NTFS Junctions, symlinks, and drive-letter casing cleanly', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-monitor-junction-'));
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  const realDir = path.join(root, 'real_target');
+  const linkDir = path.join(root, 'junction_link');
+  fs.mkdirSync(realDir, { recursive: true });
+  const realScript = path.join(realDir, 'main.mjs');
+  const otherScript = path.join(realDir, 'other.mjs');
+  fs.writeFileSync(realScript, '// test entry\n', 'utf8');
+  fs.writeFileSync(otherScript, '// other\n', 'utf8');
+
+  fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const viaJunction = path.join(linkDir, 'main.mjs');
+
+  assert.equal(isSameEntrypoint(viaJunction, pathToFileURL(realScript).href), true);
+  assert.equal(isSameEntrypoint(viaJunction, realScript), true);
+  assert.equal(isSameEntrypoint(realScript, pathToFileURL(viaJunction).href), true);
+  if (process.platform === 'win32') {
+    assert.equal(isSameEntrypoint(viaJunction.toUpperCase(), pathToFileURL(realScript).href), true);
+  }
+  assert.equal(isSameEntrypoint(otherScript, pathToFileURL(realScript).href), false);
+  assert.equal(isSameEntrypoint('', pathToFileURL(realScript).href), false);
+  assert.equal(isSameEntrypoint(undefined, realScript), false);
 });
 
 test('inspectMarkdownSecurity accepts clean behavioral markdown rules', () => {

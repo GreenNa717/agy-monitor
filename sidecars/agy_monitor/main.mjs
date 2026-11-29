@@ -72,7 +72,7 @@ import {
   fetchThirdPartyModels,
   testThirdPartyConnection,
 } from './backend/mastery_summarizer.mjs';
-import { atomicWriteJson, resolvePaths } from './backend/paths.mjs';
+import { atomicWriteJson, isSameEntrypoint, resolvePaths } from './backend/paths.mjs';
 import { BUILTIN_PRESETS, estimateTokens } from './backend/presets_builtin.mjs';
 import { markRead, querySessionsHub, setFavorites } from './backend/sessions.mjs';
 import {
@@ -4071,9 +4071,7 @@ export async function startSidecarServer({
   };
 }
 
-const isEntrypoint =
-  typeof process.argv[1] === 'string' &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+const isEntrypoint = isSameEntrypoint(process.argv[1], __filename);
 
 if (isEntrypoint) {
   await startSidecarServer();
