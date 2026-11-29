@@ -4456,7 +4456,7 @@ export function createAccountManager({
     if (!(await checkQuotaQueryEnabled())) return null;
     if (!quotaClient || typeof quotaClient.getQuotaSummary !== 'function') return null;
     try {
-      const raw = await quotaClient.getQuotaSummary({ force: true });
+      const raw = await quotaClient.getQuotaSummary({ force: true, refreshTier: true });
       if (raw && raw.ok && !raw.disabled && Array.isArray(raw.groups) && raw.groups.length > 0) {
         return normalizeStoredQuota(raw, now());
       }

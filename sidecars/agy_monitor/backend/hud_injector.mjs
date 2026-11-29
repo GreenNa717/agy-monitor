@@ -3188,7 +3188,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
   }
 
   function isHostInjectBlockedByAntiBan(p) {
-    if (!p || typeof p !== 'object') return true;
+    if (!p || typeof p !== 'object') return false;
     if (typeof p.antiBanLevel === 'string' && p.antiBanLevel.trim()) {
       const lvl = p.antiBanLevel.trim().toLowerCase();
       return (
@@ -3204,7 +3204,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
     if (typeof p.antiBanMode === 'boolean') {
       return p.antiBanMode === true;
     }
-    return true;
+    return false;
   }
 
   const startupPrefs = readJsonSafe(USER_PREFS_FILE, {}) || {};

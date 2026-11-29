@@ -1059,21 +1059,21 @@
 
         <!-- 其他面板：紧凑设置项 -->
         <div class="monitor-tab-panel monitor-other-panel" id="panelOther" data-subnav-panel="other" aria-label="其他设置" data-i18n-aria="other.ariaLabel" hidden>
-          <!-- 选项零（顶部）：免 TUN 代理（默认由防封模式「禁中高危」禁用，降低风险级别后可开启） -->
-          <section class="other-card is-disabled is-antiban-locked" id="otherProxyCard" aria-label="免 TUN 独立代理" data-i18n-aria="other.proxyAriaLabel">
+          <!-- 选项零（顶部）：免 TUN 代理（仅在防封模式「禁中高危 / 极致防封」下禁用） -->
+          <section class="other-card is-proxy-active" id="otherProxyCard" aria-label="免 TUN 独立代理" data-i18n-aria="other.proxyAriaLabel">
             <div class="other-card-head">
               <div class="other-card-title-group">
                 <span class="other-card-title" data-i18n="other.proxyTitle">免 TUN 代理</span>
                 <span class="other-card-sub" data-i18n="other.proxySub">独立代理 Antigravity，无需开启全局 TUN</span>
               </div>
               <div class="other-card-controls">
-                <span class="other-status-pill is-off" id="otherProxyBadge" data-i18n="other.antiBanLockedBadge">防封禁用</span>
+                <span class="other-status-pill is-on" id="otherProxyBadge" data-i18n="other.proxyBadgeOn">已开启</span>
                 <label class="other-switch">
                   <input
                     type="checkbox"
                     id="otherProxyToggle"
-                    disabled
-                    aria-checked="false"
+                    checked
+                    aria-checked="true"
                     aria-label="开启或关闭免 TUN 代理"
                     data-i18n-aria="other.proxyToggleAria"
                   />
@@ -1082,7 +1082,7 @@
               </div>
             </div>
 
-            <div class="other-proxy-body" id="otherProxyBody" hidden>
+            <div class="other-proxy-body" id="otherProxyBody">
               <div class="other-proxy-input-row">
                 <input
                   class="other-cmd-input other-proxy-input"
@@ -1102,20 +1102,20 @@
                   <input type="checkbox" id="otherProxyHttp1Toggle" aria-label="强制 HTTP/1.1" />
                   <span data-i18n="other.proxyHttp1Label">强制 HTTP/1.1</span>
                 </label>
-                <span class="other-proxy-hint" id="otherProxyHint" data-i18n="other.proxyHintAntiBan">防封模式已禁止代理注入（可直接使用系统代理）</span>
+                <span class="other-proxy-hint" id="otherProxyHint" data-i18n="other.proxyHintAuto">留空自动读取系统代理；修改后重启生效</span>
               </div>
             </div>
           </section>
 
-          <!-- 选项零-B：防封模式（默认「禁中高危」，可自由选择四档风险级别） -->
-          <section class="other-card is-antiban-active" id="otherAntiBanCard" data-antiban-level="medium" aria-label="防封模式" data-i18n-aria="other.antiBanAriaLabel">
+          <!-- 选项零-B：防封模式（默认「仅禁高危」，可自由选择四档风险级别） -->
+          <section class="other-card is-antiban-active" id="otherAntiBanCard" data-antiban-level="high" aria-label="防封模式" data-i18n-aria="other.antiBanAriaLabel">
             <div class="other-card-head">
               <div class="other-card-title-group">
                 <span class="other-card-title" data-i18n="other.antiBanTitle">防封模式</span>
                 <span class="other-card-sub" data-i18n="other.antiBanSub">禁用多账号切号、宿主注入、独立代理与主动额度轮询</span>
               </div>
               <div class="other-card-controls">
-                <span class="other-status-pill is-warn" id="otherAntiBanBadge" data-i18n="other.antiBanLevelMedium">禁中高危</span>
+                <span class="other-status-pill is-warn" id="otherAntiBanBadge" data-i18n="other.antiBanLevelHigh">仅禁高危</span>
                 <label class="other-switch">
                   <input
                     type="checkbox"
@@ -1140,20 +1140,20 @@
                 data-i18n-aria="other.antiBanLevelAria"
               >
                 <button class="filter-tab" type="button" role="tab" data-antiban-level="off" aria-selected="false" data-i18n="other.antiBanLevelOff">关闭</button>
-                <button class="filter-tab" type="button" role="tab" data-antiban-level="high" aria-selected="false" data-i18n="other.antiBanLevelHigh">仅禁高危</button>
-                <button class="filter-tab is-active" type="button" role="tab" data-antiban-level="medium" aria-selected="true" data-i18n="other.antiBanLevelMedium">禁中高危</button>
+                <button class="filter-tab is-active" type="button" role="tab" data-antiban-level="high" aria-selected="true" data-i18n="other.antiBanLevelHigh">仅禁高危</button>
+                <button class="filter-tab" type="button" role="tab" data-antiban-level="medium" aria-selected="false" data-i18n="other.antiBanLevelMedium">禁中高危</button>
                 <button class="filter-tab" type="button" role="tab" data-antiban-level="strict" aria-selected="false" data-i18n="other.antiBanLevelStrict">极致防封</button>
               </div>
             </div>
 
             <div class="other-antiban-tags">
               <span class="other-antiban-tag is-blocked" data-antiban-tag="accounts" data-i18n="other.antiBanTagAccounts">多账号 OAuth/切号</span>
-              <span class="other-antiban-tag is-blocked" data-antiban-tag="hostInject" data-i18n="other.antiBanTagHostInject">app.asar/CDP 注入</span>
-              <span class="other-antiban-tag is-blocked" data-antiban-tag="proxy" data-i18n="other.antiBanTagProxy">免 TUN 代理</span>
+              <span class="other-antiban-tag" data-antiban-tag="hostInject" data-i18n="other.antiBanTagHostInject">app.asar/CDP 注入</span>
+              <span class="other-antiban-tag" data-antiban-tag="proxy" data-i18n="other.antiBanTagProxy">免 TUN 代理</span>
               <span class="other-antiban-tag" data-antiban-tag="quotaRpc" data-i18n="other.antiBanTagQuotaRpc">主动额度 RPC</span>
             </div>
-            <div class="other-antiban-note" id="otherAntiBanNote" data-i18n="other.antiBanNoteMedium">
-              禁中高危：已禁多账号、宿主注入与免 TUN 代理，自动还原原版 app.asar 并切至贴背透明/旧版浮窗，保留本机官方额度。
+            <div class="other-antiban-note" id="otherAntiBanNote" data-i18n="other.antiBanNoteHigh">
+              仅禁高危：已灰显禁用多账号 OAuth/切号，保留原生壁纸、状态栏、免 TUN 代理与本机额度。
             </div>
           </section>
 

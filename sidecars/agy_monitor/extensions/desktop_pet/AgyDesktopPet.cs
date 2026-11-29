@@ -160,8 +160,20 @@ namespace AgyDesktopPetExtension
         [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("shcore.dll")]
+        private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForSystem();
@@ -269,6 +281,123 @@ namespace AgyDesktopPetExtension
             }
             catch { }
             return 1.0;
+        }
+
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const int SM_XVIRTUALSCREEN = 76;
+        private const int SM_YVIRTUALSCREEN = 77;
+        private const int SM_CXVIRTUALSCREEN = 78;
+        private const int SM_CYVIRTUALSCREEN = 79;
+
+        public static bool TryGetWindowRectPx(IntPtr hWnd, out RECT rect)
+        {
+            rect = new RECT();
+            if (hWnd == IntPtr.Zero) return false;
+            try
+            {
+                return GetWindowRect(hWnd, out rect);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool MoveWindowPx(IntPtr hWnd, int x, int y)
+        {
+            if (hWnd == IntPtr.Zero) return false;
+            try
+            {
+                return SetWindowPos(hWnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static double GetDpiScaleAtPoint(int pxX, int pxY)
+        {
+            try
+            {
+                POINT pt = new POINT { X = pxX, Y = pxY };
+                IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero)
+                {
+                    uint dpiX;
+                    uint dpiY;
+                    if (GetDpiForMonitor(hMon, 0, out dpiX, out dpiY) == 0 && dpiX >= 72 && dpiX <= 480)
+                    {
+                        return dpiX / 96.0;
+                    }
+                }
+            }
+            catch { }
+            return GetPrimaryDpiScale();
+        }
+
+        public static RECT GetMonitorWorkAreaPx(int pxX, int pxY)
+        {
+            try
+            {
+                POINT pt = new POINT { X = pxX, Y = pxY };
+                IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero)
+                {
+                    MONITORINFO mi = new MONITORINFO();
+                    mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                    if (GetMonitorInfo(hMon, ref mi))
+                    {
+                        return mi.rcWork;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                Screen scr = Screen.FromPoint(new System.Drawing.Point(pxX, pxY));
+                if (scr != null)
+                {
+                    var wa = scr.WorkingArea;
+                    return new RECT { Left = wa.Left, Top = wa.Top, Right = wa.Right, Bottom = wa.Bottom };
+                }
+            }
+            catch { }
+            double pDpi = GetPrimaryDpiScale();
+            Rect wp = SystemParameters.WorkArea;
+            return new RECT
+            {
+                Left = (int)Math.Round(wp.Left * pDpi),
+                Top = (int)Math.Round(wp.Top * pDpi),
+                Right = (int)Math.Round(wp.Right * pDpi),
+                Bottom = (int)Math.Round(wp.Bottom * pDpi),
+            };
+        }
+
+        public static RECT GetVirtualScreenRectPx()
+        {
+            try
+            {
+                int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                if (vw > 0 && vh > 0)
+                {
+                    return new RECT { Left = vx, Top = vy, Right = vx + vw, Bottom = vy + vh };
+                }
+            }
+            catch { }
+            double pDpi = GetPrimaryDpiScale();
+            return new RECT
+            {
+                Left = (int)Math.Round(SystemParameters.VirtualScreenLeft * pDpi),
+                Top = (int)Math.Round(SystemParameters.VirtualScreenTop * pDpi),
+                Right = (int)Math.Round((SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth) * pDpi),
+                Bottom = (int)Math.Round((SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight) * pDpi),
+            };
         }
 
         private static string GetWindowClassName(IntPtr hWnd)
@@ -469,12 +598,17 @@ namespace AgyDesktopPetExtension
         private bool _wandering = false;
         private double _wanderTargetX = 0.0;
         private double _wanderTargetY = 0.0;
+        private double _wanderPosPxX = 0.0;
+        private double _wanderPosPxY = 0.0;
         private double _wanderCooldownSec = 7.5;
         private double _wanderFacing = 1.0;
 
         private bool _dragging = false;
         private bool _dragMoved = false;
         private PetNative.POINT _dragStartCursor;
+        private PetNative.RECT _dragStartRectPx;
+        private bool _hasDragStartRectPx = false;
+        private double _prevDragPxX = 0.0;
         private double _dragStartLeft;
         private double _dragStartTop;
         private double _prevDragLeft;
@@ -2085,72 +2219,76 @@ namespace AgyDesktopPetExtension
                 return;
             }
 
+            PetNative.RECT petRectPx;
+            bool hasRectPx = PetNative.TryGetWindowRectPx(_hwnd, out petRectPx);
+            double curDpi = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : PetNative.GetPrimaryDpiScale();
+            if (curDpi <= 0) curDpi = 1.0;
+            double winWPx = hasRectPx && (petRectPx.Right - petRectPx.Left) > 0 ? (petRectPx.Right - petRectPx.Left) : Math.Round(Width * curDpi);
+            double winHPx = hasRectPx && (petRectPx.Bottom - petRectPx.Top) > 0 ? (petRectPx.Bottom - petRectPx.Top) : Math.Round(Height * curDpi);
+
             if (!_wandering)
             {
                 _wanderCooldownSec -= dt;
                 if (_wanderCooldownSec > 0) return;
 
-                Rect work = SystemParameters.WorkArea;
-                try
-                {
-                    double dpi = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : 1.0;
-                    if (dpi <= 0) dpi = 1.0;
-                    var pt = new System.Drawing.Point(
-                        (int)Math.Round((Left + Width * 0.5) * dpi),
-                        (int)Math.Round((Top + Height * 0.5) * dpi));
-                    Screen scr = Screen.FromPoint(pt);
-                    if (scr != null)
-                    {
-                        work = new Rect(scr.WorkingArea.Left / dpi, scr.WorkingArea.Top / dpi, scr.WorkingArea.Width / dpi, scr.WorkingArea.Height / dpi);
-                    }
-                }
-                catch { }
+                double curLeftPx = hasRectPx ? petRectPx.Left : Left * curDpi;
+                double curTopPx = hasRectPx ? petRectPx.Top : Top * curDpi;
+                PetNative.RECT workPx = PetNative.GetMonitorWorkAreaPx(
+                    (int)Math.Round(curLeftPx + winWPx * 0.5),
+                    (int)Math.Round(curTopPx + winHPx * 0.5));
 
-                double minX = work.Left + 8.0;
-                double maxX = Math.Max(minX + 40.0, work.Right - Width - 8.0);
-                double dist = 110.0 + _rng.NextDouble() * 230.0;
+                double marginX = 8.0 * curDpi;
+                double minX = workPx.Left + marginX;
+                double maxX = Math.Max(minX + 40.0 * curDpi, workPx.Right - winWPx - marginX);
+                double dist = (110.0 + _rng.NextDouble() * 230.0) * curDpi;
                 double dir = _rng.Next(2) == 0 ? -1.0 : 1.0;
-                double candX = Left + dir * dist;
+                double candX = curLeftPx + dir * dist;
                 if (candX < minX || candX > maxX)
                 {
                     dir = -dir;
-                    candX = Math.Max(minX, Math.Min(maxX, Left + dir * dist));
+                    candX = Math.Max(minX, Math.Min(maxX, curLeftPx + dir * dist));
                 }
-                if (Math.Abs(candX - Left) < 28.0)
+                if (Math.Abs(candX - curLeftPx) < 28.0 * curDpi)
                 {
                     _wanderCooldownSec = 6.0;
                     return;
                 }
 
-                double minY = work.Top + 12.0;
-                double maxY = Math.Max(minY + 20.0, work.Bottom - Height - 10.0);
-                double candY = Math.Max(minY, Math.Min(maxY, Top + (_rng.NextDouble() - 0.5) * 24.0));
+                double minY = workPx.Top + 12.0 * curDpi;
+                double maxY = Math.Max(minY + 20.0 * curDpi, workPx.Bottom - winHPx - 10.0 * curDpi);
+                double candY = Math.Max(minY, Math.Min(maxY, curTopPx + (_rng.NextDouble() - 0.5) * 24.0 * curDpi));
 
+                _wanderPosPxX = curLeftPx;
+                _wanderPosPxY = curTopPx;
                 _wanderTargetX = candX;
                 _wanderTargetY = candY;
-                _wanderFacing = candX < Left ? -1.0 : 1.0;
+                _wanderFacing = candX < curLeftPx ? -1.0 : 1.0;
                 _wandering = true;
                 EnsureActiveAnimationRate();
                 return;
             }
 
-            double dx = _wanderTargetX - Left;
-            double dy = _wanderTargetY - Top;
+            double dx = _wanderTargetX - _wanderPosPxX;
+            double dy = _wanderTargetY - _wanderPosPxY;
             double rem = Math.Sqrt(dx * dx + dy * dy);
-            const double walkSpeedPxPerSec = 66.0;
+            double walkSpeedPxPerSec = 66.0 * curDpi;
             double step = walkSpeedPxPerSec * Math.Min(dt, 0.05);
-            if (rem <= step + 1.5)
+            if (rem <= step + 1.5 * curDpi)
             {
-                Left = Math.Round(_wanderTargetX);
-                Top = Math.Round(_wanderTargetY);
+                _wanderPosPxX = _wanderTargetX;
+                _wanderPosPxY = _wanderTargetY;
+                if (hasRectPx) PetNative.MoveWindowPx(_hwnd, (int)Math.Round(_wanderTargetX), (int)Math.Round(_wanderTargetY));
+                else { Left = Math.Round(_wanderTargetX / curDpi); Top = Math.Round(_wanderTargetY / curDpi); }
                 _wandering = false;
                 _wanderCooldownSec = 8.0 + _rng.NextDouble() * 10.0;
             }
             else
             {
                 _wanderFacing = dx < 0 ? -1.0 : 1.0;
-                Left += (dx / rem) * step;
-                Top += (dy / rem) * step;
+                _wanderPosPxX += (dx / rem) * step;
+                _wanderPosPxY += (dy / rem) * step;
+                if (hasRectPx) PetNative.MoveWindowPx(_hwnd, (int)Math.Round(_wanderPosPxX), (int)Math.Round(_wanderPosPxY));
+                else { Left = _wanderPosPxX / curDpi; Top = _wanderPosPxY / curDpi; }
                 _walkPhase += dt * 13.5;
             }
         }
@@ -2203,27 +2341,43 @@ namespace AgyDesktopPetExtension
 
             PetNative.POINT curPx;
             if (!PetNative.GetCursorPos(out curPx)) return;
-            double dpi = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : 1.0;
+            double dpi = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : PetNative.GetPrimaryDpiScale();
             if (dpi <= 0) dpi = 1.0;
-            double cx = curPx.X / dpi;
-            double cy = curPx.Y / dpi;
 
             double scale = Math.Max(0.6, Math.Min(5.0, _petConfig.size / 100.0));
-            double stageW = BaseStageSize * scale;
-            double stageH = BaseStageSize * scale;
-            double petLeft = Left + (Width - stageW) * 0.5;
-            double petTop = Top + (BubbleHeightReserve + _bubbleExtraHeight) * scale;
-            double petRight = petLeft + stageW;
-            double petBottom = petTop + stageH;
+            double stageWPx = BaseStageSize * scale * dpi;
+            double stageHPx = BaseStageSize * scale * dpi;
 
-            double badgeLeft;
-            double badgeTop;
-            ComputeLockBadgeAnchor(out badgeLeft, out badgeTop);
+            PetNative.RECT petWinRect;
+            double winLeftPx;
+            double winTopPx;
+            double winWPx;
+            if (PetNative.TryGetWindowRectPx(_hwnd, out petWinRect) && (petWinRect.Right - petWinRect.Left) > 0)
+            {
+                winLeftPx = petWinRect.Left;
+                winTopPx = petWinRect.Top;
+                winWPx = petWinRect.Right - petWinRect.Left;
+            }
+            else
+            {
+                winLeftPx = Left * dpi;
+                winTopPx = Top * dpi;
+                winWPx = Width * dpi;
+            }
 
-            bool overPet = (cx >= petLeft && cx <= petRight && cy >= petTop && cy <= petBottom);
+            double petLeftPx = winLeftPx + (winWPx - stageWPx) * 0.5;
+            double petTopPx = winTopPx + (BubbleHeightReserve + _bubbleExtraHeight) * scale * dpi;
+            double petRightPx = petLeftPx + stageWPx;
+            double petBottomPx = petTopPx + stageHPx;
+
+            int badgeLeftPx;
+            int badgeTopPx;
+            ComputeLockBadgeAnchorPx(out badgeLeftPx, out badgeTopPx);
+
+            bool overPet = (curPx.X >= petLeftPx && curPx.X <= petRightPx && curPx.Y >= petTopPx && curPx.Y <= petBottomPx);
             bool overBadgeOrBridge =
                 (_lockBadgeWindow != null && _lockBadgeWindow.IsShowing) &&
-                (cx >= badgeLeft - 10 && cx <= badgeLeft + 64 && cy >= badgeTop - 6 && cy <= petTop + 14);
+                (curPx.X >= badgeLeftPx - 10.0 * dpi && curPx.X <= badgeLeftPx + 64.0 * dpi && curPx.Y >= badgeTopPx - 6.0 * dpi && curPx.Y <= petTopPx + 14.0 * dpi);
 
             if (overPet || overBadgeOrBridge)
             {
@@ -2245,6 +2399,7 @@ namespace AgyDesktopPetExtension
                 _lockBadgeWindow.ApplyTheme(_theme, _petConfig.alwaysOnTop);
                 PositionLockBadge(_lockBadgeWindow);
                 _lockBadgeWindow.ShowLocked();
+                PositionLockBadge(_lockBadgeWindow);
             }
             else if (_lockBadgeWindow != null && _lockBadgeWindow.IsShowing)
             {
@@ -2256,23 +2411,55 @@ namespace AgyDesktopPetExtension
             }
         }
 
-        private void ComputeLockBadgeAnchor(out double badgeLeft, out double badgeTop)
+        private void ComputeLockBadgeAnchorPx(out int badgeLeftPx, out int badgeTopPx)
         {
+            double dpi = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : PetNative.GetPrimaryDpiScale();
+            if (dpi <= 0) dpi = 1.0;
             double scale = Math.Max(0.6, Math.Min(5.0, _petConfig.size / 100.0));
-            badgeLeft = Left + (Width - 54.0) * 0.5;
-            badgeTop = Top + BubbleHeightReserve * scale - 46.0;
-            double minTop = SystemParameters.VirtualScreenTop + 2.0;
-            if (badgeTop < minTop) badgeTop = minTop;
+            PetNative.RECT petWinRect;
+            double winLeftPx;
+            double winTopPx;
+            double winWPx;
+            if (PetNative.TryGetWindowRectPx(_hwnd, out petWinRect) && (petWinRect.Right - petWinRect.Left) > 0)
+            {
+                winLeftPx = petWinRect.Left;
+                winTopPx = petWinRect.Top;
+                winWPx = petWinRect.Right - petWinRect.Left;
+            }
+            else
+            {
+                winLeftPx = Left * dpi;
+                winTopPx = Top * dpi;
+                winWPx = Width * dpi;
+            }
+            PetNative.RECT vScreenPx = PetNative.GetVirtualScreenRectPx();
+            double bx = winLeftPx + (winWPx - 54.0 * dpi) * 0.5;
+            double by = winTopPx + (BubbleHeightReserve * scale - 46.0) * dpi;
+            double minTopPx = vScreenPx.Top + 2.0 * dpi;
+            if (by < minTopPx) by = minTopPx;
+            badgeLeftPx = (int)Math.Round(bx);
+            badgeTopPx = (int)Math.Round(by);
         }
 
         private void PositionLockBadge(PetLockBadgeWindow badge)
         {
             if (badge == null) return;
-            double bx;
-            double by;
-            ComputeLockBadgeAnchor(out bx, out by);
-            badge.Left = Math.Round(bx);
-            badge.Top = Math.Round(by);
+            int bxPx;
+            int byPx;
+            ComputeLockBadgeAnchorPx(out bxPx, out byPx);
+            try
+            {
+                IntPtr bh = new WindowInteropHelper(badge).EnsureHandle();
+                if (bh != IntPtr.Zero && PetNative.MoveWindowPx(bh, bxPx, byPx))
+                {
+                    return;
+                }
+            }
+            catch { }
+            double dpi = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : PetNative.GetPrimaryDpiScale();
+            if (dpi <= 0) dpi = 1.0;
+            badge.Left = Math.Round(bxPx / dpi);
+            badge.Top = Math.Round(byPx / dpi);
         }
 
         private int ComputeDesiredAnimIntervalMs(string agentState, bool sleepy, int activeTrackFrameCount)
@@ -2691,6 +2878,8 @@ namespace AgyDesktopPetExtension
             _dragMoved = false;
             _dragVelX = 0.0;
             PetNative.GetCursorPos(out _dragStartCursor);
+            _hasDragStartRectPx = PetNative.TryGetWindowRectPx(_hwnd, out _dragStartRectPx);
+            _prevDragPxX = _hasDragStartRectPx ? _dragStartRectPx.Left : Left;
             _dragStartLeft = Left;
             _dragStartTop = Top;
             _prevDragLeft = Left;
@@ -2716,10 +2905,39 @@ namespace AgyDesktopPetExtension
             CloseActiveMenu();
             PetNative.POINT cur;
             if (!PetNative.GetCursorPos(out cur)) return;
-            double dpiScale = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : 1.0;
-            if (dpiScale <= 0) dpiScale = 1.0;
-            double dx = (cur.X - _dragStartCursor.X) / dpiScale;
-            double dy = (cur.Y - _dragStartCursor.Y) / dpiScale;
+            if (_hasDragStartRectPx && _hwnd != IntPtr.Zero)
+            {
+                int dxPx = cur.X - _dragStartCursor.X;
+                int dyPx = cur.Y - _dragStartCursor.Y;
+                if (Math.Abs(dxPx) > 4 || Math.Abs(dyPx) > 4) _dragMoved = true;
+                if (_dragMoved)
+                {
+                    PetNative.RECT curRectPx;
+                    int winWPx = PetNative.TryGetWindowRectPx(_hwnd, out curRectPx) && (curRectPx.Right - curRectPx.Left) > 0
+                        ? (curRectPx.Right - curRectPx.Left)
+                        : (_dragStartRectPx.Right - _dragStartRectPx.Left);
+                    int winHPx = (curRectPx.Bottom - curRectPx.Top) > 0
+                        ? (curRectPx.Bottom - curRectPx.Top)
+                        : (_dragStartRectPx.Bottom - _dragStartRectPx.Top);
+                    PetNative.RECT vRect = PetNative.GetVirtualScreenRectPx();
+                    int minX = vRect.Left - (int)Math.Round(winWPx * 0.25);
+                    int maxX = vRect.Right - (int)Math.Round(winWPx * 0.75);
+                    int minY = vRect.Top;
+                    int maxY = vRect.Bottom - (int)Math.Round(winHPx * 0.85);
+                    int nextPxX = Math.Max(minX, Math.Min(maxX, _dragStartRectPx.Left + dxPx));
+                    int nextPxY = Math.Max(minY, Math.Min(maxY, _dragStartRectPx.Top + dyPx));
+                    double dpiScale = PetNative.GetWindowDpiScale(_hwnd);
+                    if (dpiScale <= 0) dpiScale = 1.0;
+                    _dragVelX = Math.Max(-36.0, Math.Min(36.0, (nextPxX - _prevDragPxX) / dpiScale));
+                    _prevDragPxX = nextPxX;
+                    PetNative.MoveWindowPx(_hwnd, nextPxX, nextPxY);
+                }
+                return;
+            }
+            double fallbackDpi = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : 1.0;
+            if (fallbackDpi <= 0) fallbackDpi = 1.0;
+            double dx = (cur.X - _dragStartCursor.X) / fallbackDpi;
+            double dy = (cur.Y - _dragStartCursor.Y) / fallbackDpi;
             if (Math.Abs(dx) > 4.0 || Math.Abs(dy) > 4.0) _dragMoved = true;
             if (_dragMoved)
             {
@@ -2798,14 +3016,28 @@ namespace AgyDesktopPetExtension
             }
 
             PetNative.POINT cursorPx;
-            double dpiScale = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : 1.0;
-            if (dpiScale <= 0) dpiScale = 1.0;
-            double cursorX = Left + Width * 0.5;
-            double cursorY = Top + Height * 0.5;
+            int anchorPxX;
+            int anchorPxY;
             if (PetNative.GetCursorPos(out cursorPx))
             {
-                cursorX = cursorPx.X / dpiScale;
-                cursorY = cursorPx.Y / dpiScale;
+                anchorPxX = cursorPx.X;
+                anchorPxY = cursorPx.Y;
+            }
+            else
+            {
+                PetNative.RECT petRectPx;
+                if (PetNative.TryGetWindowRectPx(_hwnd, out petRectPx))
+                {
+                    anchorPxX = (petRectPx.Left + petRectPx.Right) / 2;
+                    anchorPxY = (petRectPx.Top + petRectPx.Bottom) / 2;
+                }
+                else
+                {
+                    double fallbackDpi = _hwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(_hwnd) : PetNative.GetPrimaryDpiScale();
+                    if (fallbackDpi <= 0) fallbackDpi = 1.0;
+                    anchorPxX = (int)Math.Round((Left + Width * 0.5) * fallbackDpi);
+                    anchorPxY = (int)Math.Round((Top + Height * 0.5) * fallbackDpi);
+                }
             }
 
             _menuOpenLeft = Left;
@@ -2862,7 +3094,7 @@ namespace AgyDesktopPetExtension
                     _activeMenuWindow = null;
                 }
             };
-            menuWin.ShowAt(cursorX, cursorY, dpiScale);
+            menuWin.ShowAtPhysical(anchorPxX, anchorPxY);
             e.Handled = true;
         }
     }
@@ -3610,44 +3842,77 @@ namespace AgyDesktopPetExtension
 
         public void ShowAt(double anchorX, double anchorY)
         {
-            ShowAt(anchorX, anchorY, 1.0);
+            ShowAt(anchorX, anchorY, PetNative.GetPrimaryDpiScale());
         }
 
         public void ShowAt(double anchorX, double anchorY, double dpiScale)
         {
-            Left = -9999;
-            Top = -9999;
-            Show();
-            UpdateLayout();
+            double dpi = dpiScale > 0 ? dpiScale : 1.0;
+            ShowAtPhysical((int)Math.Round(anchorX * dpi), (int)Math.Round(anchorY * dpi));
+        }
 
-            double w = ActualWidth > 0 ? ActualWidth : 236;
-            double h = ActualHeight > 0 ? ActualHeight : 280;
-            Rect work = SystemParameters.WorkArea;
+        public void ShowAtPhysical(int anchorPxX, int anchorPxY)
+        {
+            PetNative.RECT workPx = PetNative.GetMonitorWorkAreaPx(anchorPxX, anchorPxY);
+            double targetDpi = PetNative.GetDpiScaleAtPoint(anchorPxX, anchorPxY);
+            if (targetDpi <= 0) targetDpi = 1.0;
+
+            IntPtr menuHwnd = IntPtr.Zero;
             try
             {
-                double dpi = dpiScale > 0 ? dpiScale : 1.0;
-                var pt = new System.Drawing.Point((int)Math.Round(anchorX * dpi), (int)Math.Round(anchorY * dpi));
-                Screen scr = Screen.FromPoint(pt);
-                if (scr != null)
-                {
-                    work = new Rect(
-                        scr.WorkingArea.Left / dpi,
-                        scr.WorkingArea.Top / dpi,
-                        scr.WorkingArea.Width / dpi,
-                        scr.WorkingArea.Height / dpi);
-                }
+                menuHwnd = new WindowInteropHelper(this).EnsureHandle();
+                // Place HWND on the target physical monitor BEFORE Show() so Per-Monitor DPI v2
+                // sizes & renders the popup using the target screen's scale instead of primary DPI.
+                PetNative.MoveWindowPx(menuHwnd, anchorPxX, anchorPxY);
             }
             catch { }
 
-            double targetLeft = anchorX - 6;
-            double targetTop = anchorY - 6;
-            if (targetLeft + w > work.Right) targetLeft = anchorX - w + 12;
-            if (targetTop + h > work.Bottom) targetTop = anchorY - h + 12;
-            if (targetLeft < work.Left - 8) targetLeft = work.Left - 8;
-            if (targetTop < work.Top - 8) targetTop = work.Top - 8;
+            if (_cardBorder != null) _cardBorder.Opacity = 0.0;
+            Show();
+            UpdateLayout();
+            if (menuHwnd == IntPtr.Zero)
+            {
+                try { menuHwnd = new WindowInteropHelper(this).Handle; } catch { }
+            }
 
-            Left = Math.Round(targetLeft);
-            Top = Math.Round(targetTop);
+            Action positionInWorkArea = delegate
+            {
+                double liveDpi = menuHwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(menuHwnd) : targetDpi;
+                if (liveDpi <= 0) liveDpi = targetDpi;
+                PetNative.RECT curRect;
+                int wPx = (PetNative.TryGetWindowRectPx(menuHwnd, out curRect) && (curRect.Right - curRect.Left) > 0)
+                    ? (curRect.Right - curRect.Left)
+                    : (int)Math.Round((ActualWidth > 0 ? ActualWidth : 236.0) * liveDpi);
+                int hPx = (curRect.Bottom - curRect.Top) > 0
+                    ? (curRect.Bottom - curRect.Top)
+                    : (int)Math.Round((ActualHeight > 0 ? ActualHeight : 280.0) * liveDpi);
+
+                int pad6 = (int)Math.Round(6.0 * liveDpi);
+                int pad12 = (int)Math.Round(12.0 * liveDpi);
+                int pad8 = (int)Math.Round(8.0 * liveDpi);
+                int targetLeftPx = anchorPxX - pad6;
+                int targetTopPx = anchorPxY - pad6;
+                if (targetLeftPx + wPx > workPx.Right) targetLeftPx = anchorPxX - wPx + pad12;
+                if (targetTopPx + hPx > workPx.Bottom) targetTopPx = anchorPxY - hPx + pad12;
+                if (targetLeftPx < workPx.Left - pad8) targetLeftPx = workPx.Left - pad8;
+                if (targetTopPx < workPx.Top - pad8) targetTopPx = workPx.Top - pad8;
+
+                if (menuHwnd != IntPtr.Zero)
+                {
+                    PetNative.MoveWindowPx(menuHwnd, targetLeftPx, targetTopPx);
+                }
+                else
+                {
+                    Left = Math.Round(targetLeftPx / liveDpi);
+                    Top = Math.Round(targetTopPx / liveDpi);
+                }
+            };
+
+            positionInWorkArea();
+            // Second pass handles any WM_DPICHANGED size adjustment on mixed-DPI multi-monitor setups
+            UpdateLayout();
+            positionInWorkArea();
+
             if (_cardBorder != null)
             {
                 var openEase = new CubicEase { EasingMode = EasingMode.EaseOut };
@@ -4000,63 +4265,119 @@ namespace AgyDesktopPetExtension
 
         public void ShowBeside(Window parentMenu, FrameworkElement triggerEl)
         {
-            Left = -9999;
-            Top = -9999;
+            IntPtr parentHwnd = IntPtr.Zero;
+            PetNative.RECT parentRectPx = new PetNative.RECT();
+            bool hasParentRectPx = false;
+            double parentDpi = PetNative.GetPrimaryDpiScale();
+            if (parentMenu != null)
+            {
+                try
+                {
+                    parentHwnd = new WindowInteropHelper(parentMenu).Handle;
+                    if (parentHwnd != IntPtr.Zero)
+                    {
+                        parentDpi = PetNative.GetWindowDpiScale(parentHwnd);
+                        hasParentRectPx = PetNative.TryGetWindowRectPx(parentHwnd, out parentRectPx);
+                    }
+                }
+                catch { }
+            }
+            if (parentDpi <= 0) parentDpi = 1.0;
+
+            int parentLeftPx = hasParentRectPx ? parentRectPx.Left : (int)Math.Round((parentMenu != null ? parentMenu.Left : 0) * parentDpi);
+            int parentTopPx = hasParentRectPx ? parentRectPx.Top : (int)Math.Round((parentMenu != null ? parentMenu.Top : 0) * parentDpi);
+            int parentWPx = (hasParentRectPx && (parentRectPx.Right - parentRectPx.Left) > 0)
+                ? (parentRectPx.Right - parentRectPx.Left)
+                : (int)Math.Round(((parentMenu != null && parentMenu.ActualWidth > 0) ? parentMenu.ActualWidth : 236.0) * parentDpi);
+
+            int anchorTopPx = parentTopPx;
+            try
+            {
+                if (triggerEl != null)
+                {
+                    System.Windows.Point triggerScreenPx = triggerEl.PointToScreen(new System.Windows.Point(0, 0));
+                    anchorTopPx = (int)Math.Round(triggerScreenPx.Y - 18.0 * parentDpi);
+                }
+            }
+            catch
+            {
+                try
+                {
+                    if (parentMenu != null && triggerEl != null)
+                    {
+                        System.Windows.Point rel = triggerEl.TransformToAncestor(parentMenu).Transform(new System.Windows.Point(0, 0));
+                        anchorTopPx = parentTopPx + (int)Math.Round((rel.Y - 18.0) * parentDpi);
+                    }
+                }
+                catch { }
+            }
+
+            int probeX = parentLeftPx + parentWPx / 2;
+            int probeY = parentTopPx + (int)Math.Round(40.0 * parentDpi);
+            PetNative.RECT workPx = PetNative.GetMonitorWorkAreaPx(probeX, probeY);
+            double targetDpi = PetNative.GetDpiScaleAtPoint(probeX, probeY);
+            if (targetDpi <= 0) targetDpi = parentDpi;
+
+            IntPtr subHwnd = IntPtr.Zero;
+            try
+            {
+                subHwnd = new WindowInteropHelper(this).EnsureHandle();
+                PetNative.MoveWindowPx(subHwnd, parentLeftPx, parentTopPx);
+            }
+            catch { }
+
+            if (_cardBorder != null) _cardBorder.Opacity = 0.0;
             Show();
             UpdateLayout();
-
-            double w = ActualWidth > 0 ? ActualWidth : 228;
-            double h = ActualHeight > 0 ? ActualHeight : 220;
-            double parentLeft = parentMenu != null ? parentMenu.Left : 0;
-            double parentTop = parentMenu != null ? parentMenu.Top : 0;
-            double parentW = (parentMenu != null && parentMenu.ActualWidth > 0) ? parentMenu.ActualWidth : 236;
-
-            double anchorTop = parentTop;
-            try
+            if (subHwnd == IntPtr.Zero)
             {
-                if (parentMenu != null && triggerEl != null)
-                {
-                    System.Windows.Point rel = triggerEl.TransformToAncestor(parentMenu).Transform(new System.Windows.Point(0, 0));
-                    anchorTop = parentTop + rel.Y - 18.0;
-                }
+                try { subHwnd = new WindowInteropHelper(this).Handle; } catch { }
             }
-            catch { }
 
-            Rect work = SystemParameters.WorkArea;
-            try
-            {
-                IntPtr mh = new WindowInteropHelper(this).Handle;
-                double dpi = mh != IntPtr.Zero ? PetNative.GetWindowDpiScale(mh) : 1.0;
-                if (dpi <= 0) dpi = 1.0;
-                var pt = new System.Drawing.Point((int)Math.Round((parentLeft + parentW * 0.5) * dpi), (int)Math.Round((parentTop + 40) * dpi));
-                Screen scr = Screen.FromPoint(pt);
-                if (scr != null)
-                {
-                    work = new Rect(
-                        scr.WorkingArea.Left / dpi,
-                        scr.WorkingArea.Top / dpi,
-                        scr.WorkingArea.Width / dpi,
-                        scr.WorkingArea.Height / dpi);
-                }
-            }
-            catch { }
-
-            // Place cleanly on the right of primary menu; flip to the left if near right screen edge
             bool openLeft = false;
-            double targetLeft = parentLeft + parentW - 18.0;
-            if (targetLeft + w > work.Right + 6.0)
+            Action positionBeside = delegate
             {
-                targetLeft = parentLeft - w + 18.0;
-                openLeft = true;
-            }
-            if (targetLeft < work.Left - 8.0) targetLeft = work.Left - 8.0;
+                double liveDpi = subHwnd != IntPtr.Zero ? PetNative.GetWindowDpiScale(subHwnd) : targetDpi;
+                if (liveDpi <= 0) liveDpi = targetDpi;
+                PetNative.RECT subRect;
+                int wPx = (PetNative.TryGetWindowRectPx(subHwnd, out subRect) && (subRect.Right - subRect.Left) > 0)
+                    ? (subRect.Right - subRect.Left)
+                    : (int)Math.Round((ActualWidth > 0 ? ActualWidth : 228.0) * liveDpi);
+                int hPx = (subRect.Bottom - subRect.Top) > 0
+                    ? (subRect.Bottom - subRect.Top)
+                    : (int)Math.Round((ActualHeight > 0 ? ActualHeight : 220.0) * liveDpi);
 
-            double targetTop = anchorTop;
-            if (targetTop + h > work.Bottom + 6.0) targetTop = work.Bottom - h + 6.0;
-            if (targetTop < work.Top - 8.0) targetTop = work.Top - 8.0;
+                int overlapPx = (int)Math.Round(18.0 * liveDpi);
+                int edgePad6 = (int)Math.Round(6.0 * liveDpi);
+                int edgePad8 = (int)Math.Round(8.0 * liveDpi);
 
-            Left = Math.Round(targetLeft);
-            Top = Math.Round(targetTop);
+                openLeft = false;
+                int targetLeftPx = parentLeftPx + parentWPx - overlapPx;
+                if (targetLeftPx + wPx > workPx.Right + edgePad6)
+                {
+                    targetLeftPx = parentLeftPx - wPx + overlapPx;
+                    openLeft = true;
+                }
+                if (targetLeftPx < workPx.Left - edgePad8) targetLeftPx = workPx.Left - edgePad8;
+
+                int targetTopPx = anchorTopPx;
+                if (targetTopPx + hPx > workPx.Bottom + edgePad6) targetTopPx = workPx.Bottom - hPx + edgePad6;
+                if (targetTopPx < workPx.Top - edgePad8) targetTopPx = workPx.Top - edgePad8;
+
+                if (subHwnd != IntPtr.Zero)
+                {
+                    PetNative.MoveWindowPx(subHwnd, targetLeftPx, targetTopPx);
+                }
+                else
+                {
+                    Left = Math.Round(targetLeftPx / liveDpi);
+                    Top = Math.Round(targetTopPx / liveDpi);
+                }
+            };
+
+            positionBeside();
+            UpdateLayout();
+            positionBeside();
 
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             _cardBorder.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });

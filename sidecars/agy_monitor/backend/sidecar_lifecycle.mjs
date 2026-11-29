@@ -158,6 +158,7 @@ export function createOwnerLsWatchdog({
   checkIntervalMs = 5_000,
   probeTimeoutMs = 1_500,
   maxConsecutiveFailures = 3,
+  requireInitialReachable = false,
   probeFn = probeLoopbackTcp,
   onOrphaned = null,
 } = {}) {
@@ -166,6 +167,7 @@ export function createOwnerLsWatchdog({
   let timer = null;
   let stopped = false;
   let checking = false;
+  let seenAlive = false;
   let consecutiveFailures = 0;
   let orphanedTriggered = false;
 
@@ -180,8 +182,12 @@ export function createOwnerLsWatchdog({
       }).catch(() => false);
       if (stopped || orphanedTriggered) return false;
       if (alive) {
+        seenAlive = true;
         consecutiveFailures = 0;
         return true;
+      }
+      if (requireInitialReachable && !seenAlive) {
+        return false;
       }
       consecutiveFailures += 1;
       if (consecutiveFailures >= limit) {
@@ -199,6 +205,9 @@ export function createOwnerLsWatchdog({
 
   const start = () => {
     if (!parsed || stopped || timer) return false;
+    if (requireInitialReachable) {
+      void checkOnce();
+    }
     timer = setInterval(() => {
       void checkOnce();
     }, Math.max(200, Number(checkIntervalMs) || 5_000));
@@ -277,6 +286,8 @@ export function createSidecarLeaderLease({
   let stopped = false;
   let timer = null;
   let settleTimer = null;
+  let leaseWatcher = null;
+  let watchDebounceTimer = null;
 
   const setLeading = (next) => {
     const boolNext = Boolean(next);
@@ -362,6 +373,29 @@ export function createSidecarLeaderLease({
       }, settleVerifyMs);
       settleTimer.unref?.();
     }
+    if (!leaseWatcher) {
+      const watchDir = path.dirname(leaseFile);
+      const leaseBase = path.basename(leaseFile).toLowerCase();
+      try {
+        if (fs.existsSync(watchDir)) {
+          leaseWatcher = fs.watch(watchDir, { persistent: false }, (_evt, filename) => {
+            if (stopped) return;
+            if (!filename || String(filename).toLowerCase() === leaseBase) {
+              if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+              watchDebounceTimer = setTimeout(() => {
+                watchDebounceTimer = null;
+                if (!stopped) evaluateAndClaim({ allowClaim: true });
+              }, 30);
+              watchDebounceTimer.unref?.();
+            }
+          });
+          leaseWatcher.on?.('error', () => {});
+          leaseWatcher.unref?.();
+        }
+      } catch {
+        leaseWatcher = null;
+      }
+    }
     if (!timer) {
       timer = setInterval(() => {
         if (!stopped) {
@@ -375,6 +409,18 @@ export function createSidecarLeaderLease({
 
   const stop = () => {
     stopped = true;
+    if (watchDebounceTimer) {
+      clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = null;
+    }
+    if (leaseWatcher) {
+      try {
+        leaseWatcher.close();
+      } catch {
+        // ignore
+      }
+      leaseWatcher = null;
+    }
     if (timer) {
       clearInterval(timer);
       timer = null;

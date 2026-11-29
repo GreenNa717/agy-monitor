@@ -873,3 +873,25 @@ test('desktop_pet macOS native Swift companion integrity, compilation, and statu
     assert.equal(status.supportsPet, true);
   }
 });
+
+test('AgyDesktopPet.cs mixed-DPI multi-monitor physical pixel positioning & Windows csc.exe compilation', async (t) => {
+  const src = fs.readFileSync(PET_CS, 'utf8');
+  assert.match(src, /public\s+static\s+bool\s+MoveWindowPx\s*\(/, 'PetNative must provide physical SetWindowPos helper');
+  assert.match(src, /public\s+static\s+RECT\s+GetMonitorWorkAreaPx\s*\(/, 'PetNative must resolve per-monitor physical work area');
+  assert.match(src, /public\s+static\s+double\s+GetDpiScaleAtPoint\s*\(/, 'PetNative must resolve target monitor DPI at physical point');
+  assert.match(src, /public\s+static\s+RECT\s+GetVirtualScreenRectPx\s*\(/, 'PetNative must query physical virtual screen bounds');
+  assert.match(src, /public\s+void\s+ShowAtPhysical\s*\(\s*int\s+anchorPxX\s*,\s*int\s+anchorPxY\s*\)/, 'ThemedPetMenuWindow must position in physical pixels');
+  assert.match(src, /menuWin\.ShowAtPhysical\s*\(\s*anchorPxX\s*,\s*anchorPxY\s*\)/, 'Right-click menu must pass raw physical cursor coordinates');
+  assert.match(src, /triggerEl\.PointToScreen\s*\(/, 'Submenu must resolve trigger anchor in physical screen pixels');
+  assert.match(src, /ComputeLockBadgeAnchorPx\s*\(/, 'Lock badge must compute anchor in physical screen pixels');
+  assert.doesNotMatch(src, /Left\s*=\s*-9999\s*;/, 'Menus must not pre-show at (-9999,-9999) under primary DPI');
+
+  if (process.platform === 'win32') {
+    const paths = makeTempPaths(t);
+    const petPaths = resolvePetPaths(paths);
+    const prep = await ensurePetCompanionAssets(petPaths);
+    assert.equal(prep.supported, true);
+    assert.equal(prep.compiled, true, `AgyDesktopPet.cs must compile cleanly: ${prep.reason || ''}`);
+    assert.equal(fs.existsSync(petPaths.petExeFile), true);
+  }
+});

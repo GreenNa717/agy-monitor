@@ -84,15 +84,15 @@ test('anti-ban mode: toggles safely, migrates to zero-invasive modes, restores s
     fs.mkdirSync(path.dirname(paths.nativeWallpaperCssFile), { recursive: true });
     fs.writeFileSync(paths.nativeWallpaperCssFile, 'body { background: red; }', 'utf8');
 
-    // Default prefs must start safe-by-default with antiBanLevel='medium' (blocking Medium & High risks)
+    // Default prefs must start with antiBanLevel='high' (blocking high-risk multi-account only, preserving user theme/HUD/proxy)
     const initPrefs = await storage.getPrefs();
-    assert.equal(initPrefs.antiBanLevel, 'medium');
+    assert.equal(initPrefs.antiBanLevel, 'high');
     assert.equal(initPrefs.antiBanMode, true);
-    assert.equal(initPrefs.proxy.enabled, false);
+    assert.equal(initPrefs.proxy.enabled, true);
     const initThemes = await storage.getThemes();
-    assert.equal(initThemes.hostThemeMode, 'backdrop');
-    assert.equal(initThemes.hudInjectionMode, 'uia');
-    assert.equal(initThemes.hudAutoReinject, false);
+    assert.equal(initThemes.hostThemeMode, 'inject');
+    assert.equal(initThemes.hudInjectionMode, 'asar');
+    assert.equal(initThemes.hudAutoReinject, true);
 
     const routes = createMonitorHandlers({ paths, storage });
     const postAntiBan = routes.get('POST /api/preferences/anti-ban');
@@ -866,6 +866,98 @@ test('anti-ban mode: remembers and restores per-level user settings cleanly when
     assert.equal(backMed.quotaQueryEnabled, false);
     assert.equal(backMed.proxy.enabled, false);
     assert.equal((await inspectNativeHudState(paths)).state, 'stock');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('PR #11 integration: CDP bridge respects isOwnerActive/relinquish/preserveHostDom, watchdog requireInitialReachable, and fs.watch lease handover', async () => {
+  const { createCdpThemeBridge } = await import('../sidecars/agy_monitor/backend/cdp_theme_bridge.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-pr11-int-'));
+  try {
+    const paths = resolvePaths({
+      appDataDir: path.join(tmpDir, 'appdata'),
+      geminiConfigDir: path.join(tmpDir, 'config'),
+    });
+
+    // 1. CDP bridge refuses sync/updateHudData when isOwnerActive() === false & supports preserveHostDom
+    let ownerActive = false;
+    let freshCalls = 0;
+    const bridge = createCdpThemeBridge(paths, {
+      isOwnerActive: () => ownerActive,
+      resolveLatestState: async () => {
+        freshCalls += 1;
+        return { themes: { hostThemeMode: 'backdrop', backdropEnabled: false }, hostLanguage: 'en', liteMode: false };
+      },
+    });
+    const statusWhileFollower = await bridge.sync({ hostThemeMode: 'cdp', backdropEnabled: true, cdpPort: 9229 });
+    assert.equal(statusWhileFollower.connected, false);
+    const hudWhileFollower = await bridge.updateHudData({ pct: 50 });
+    assert.equal(hudWhileFollower, false);
+    assert.equal(typeof bridge.relinquish, 'function');
+    bridge.relinquish();
+    await bridge.dispose({ preserveHostDom: true });
+    assert.equal(freshCalls, 0);
+
+    // 2. createOwnerLsWatchdog with requireInitialReachable=true ignores pre-connect failures until first reachable
+    let alive = false;
+    let orphanedCount = 0;
+    const wd = createOwnerLsWatchdog({
+      lsAddress: '127.0.0.1:45555',
+      maxConsecutiveFailures: 2,
+      requireInitialReachable: true,
+      probeFn: async () => alive,
+      onOrphaned: () => {
+        orphanedCount += 1;
+      },
+    });
+    await wd.checkOnce();
+    await wd.checkOnce();
+    await wd.checkOnce();
+    assert.equal(orphanedCount, 0, 'never triggers orphan exit before initial reachability');
+    alive = true;
+    assert.equal(await wd.checkOnce(), true);
+    alive = false;
+    await wd.checkOnce();
+    assert.equal(orphanedCount, 0);
+    await wd.checkOnce();
+    assert.equal(orphanedCount, 1, 'triggers orphan exit once previously live LS drops');
+    wd.stop();
+
+    // 3. createSidecarLeaderLease fs.watch detects superseding newer LS lease rapidly without waiting for heartbeat
+    const leaseFile = path.join(tmpDir, 'sidecar_leader.json');
+    let lostTriggered = false;
+    const oldLease = createSidecarLeaderLease({
+      leaseFile,
+      pid: 11111,
+      lsAddress: '127.0.0.1:41001',
+      startedAtMs: 1000,
+      heartbeatMs: 60_000,
+      settleVerifyMs: 0,
+      isPidAliveFn: () => true,
+      onLeadershipChange: (leading) => {
+        if (!leading) lostTriggered = true;
+      },
+    });
+    assert.equal(oldLease.start(), true);
+    assert.equal(oldLease.isLeader(), true);
+
+    const newLease = createSidecarLeaderLease({
+      leaseFile,
+      pid: 22222,
+      lsAddress: '127.0.0.1:41002',
+      startedAtMs: 2000,
+      heartbeatMs: 60_000,
+      settleVerifyMs: 0,
+      isPidAliveFn: () => true,
+    });
+    assert.equal(newLease.start(), true);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(lostTriggered, true, 'old leader must detect takeover via fs.watch within 150ms');
+    assert.equal(oldLease.isLeader(), false);
+
+    oldLease.stop();
+    newLease.stop();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

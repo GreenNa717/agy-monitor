@@ -147,7 +147,7 @@ function clonePalette(p) {
 }
 
 export const ANTI_BAN_LEVELS = Object.freeze(['off', 'high', 'medium', 'strict']);
-export const DEFAULT_ANTI_BAN_LEVEL = 'medium';
+export const DEFAULT_ANTI_BAN_LEVEL = 'high';
 
 export function normalizeAntiBanLevel(raw, legacyAntiBanMode = undefined) {
   if (typeof raw === 'string') {
@@ -202,7 +202,7 @@ function defaultPrefs() {
       ttftBoost: false,
       auditSaver: false,
     },
-    proxy: { ...DEFAULT_PROXY_CONFIG, enabled: false },
+    proxy: { ...DEFAULT_PROXY_CONFIG },
     memoryGuard: {
       autoTrimEnabled: true,
       thresholdMb: 1800,
@@ -267,10 +267,10 @@ function defaultThemesState() {
     syncGlobal: true,
     backdropEnabled: true,
     hudEnabled: true,
-    hudInjectionMode: 'uia',
-    hudAutoReinject: false,
+    hudInjectionMode: 'asar',
+    hudAutoReinject: true,
     zeroUiaMode: false,
-    hostThemeMode: 'backdrop',
+    hostThemeMode: 'inject',
     cdpPort: 9229,
     hostBlendPct: 25,
     activeWallpaperId: 'wp-1',

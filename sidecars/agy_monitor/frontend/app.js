@@ -172,14 +172,14 @@ export function mountMonitorApp() {
     etag: "",
     quotaQueryEnabled: true,
     liteMode: false,
-    antiBanLevel: "medium",
+    antiBanLevel: "high",
     antiBanMode: true,
     antiBanPolicy: {
-      level: "medium",
+      level: "high",
       enabled: true,
       blockAccounts: true,
-      blockHostInject: true,
-      blockProxy: true,
+      blockHostInject: false,
+      blockProxy: false,
       blockActiveQuotaRpc: false,
     },
     preferences: null,
@@ -322,7 +322,7 @@ export function mountMonitorApp() {
         typeof source.antiBanMode === "boolean" ? source.antiBanMode : undefined,
       );
     }
-    let lvl = "medium";
+    let lvl = "high";
     if (typeof source === "string") {
       const clean = source.trim().toLowerCase();
       if (clean === "off" || clean === "high" || clean === "medium" || clean === "strict") {

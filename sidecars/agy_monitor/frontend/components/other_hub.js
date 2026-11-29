@@ -56,7 +56,7 @@ function normalizeAntiBanLevelLocal(raw, legacyEnabled = undefined) {
   if (typeof legacyEnabled === "boolean") {
     return legacyEnabled ? "strict" : "off";
   }
-  return "medium";
+  return "high";
 }
 
 function buildAntiBanPolicyLocal(level) {
@@ -117,7 +117,7 @@ export function createOtherHub({
   let busyProxyTest = false;
   let proxyUrlDirty = false;
   let busyAntiBan = false;
-  let lastNonOffAntiBanLevel = "medium";
+  let lastNonOffAntiBanLevel = "high";
   let busyToggle = false;
   let busyLite = false;
   let busySl = false;
@@ -125,10 +125,10 @@ export function createOtherHub({
   const cleanups = [];
 
   const state = {
-    antiBanLevel: "medium",
+    antiBanLevel: "high",
     antiBanMode: true,
     proxy: {
-      enabled: false,
+      enabled: true,
       mode: "auto",
       url: "",
       bypass: "localhost,127.0.0.1,::1",

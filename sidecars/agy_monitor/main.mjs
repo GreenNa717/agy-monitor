@@ -919,6 +919,12 @@ export function createHudTelemetryPublisher(
         querySessionsHub(paths.summariesDbPath, store, {}),
         store.getPrefs(),
       ]);
+      const hasRunningSession =
+        Array.isArray(sessionsHub?.active) &&
+        sessionsHub.active.some((s) => s && s.status === 'running');
+      if (hasRunningSession) {
+        quotaClient?.notifyActivity?.();
+      }
       const quotaEnabled = prefs?.quotaQueryEnabled !== false;
       const liveQuota =
         quotaEnabled && quotaClient && typeof quotaClient.getQuotaSummary === 'function'
@@ -1546,7 +1552,9 @@ export function createMonitorHandlers({
       };
     }
     const force = data.force === '1' || data.force === 'true' || data.force === true;
-    const summary = await quota.getQuotaSummary({ force });
+    const refreshTier =
+      data.refreshTier === '1' || data.refreshTier === 'true' || data.refreshTier === true;
+    const summary = await quota.getQuotaSummary({ force, refreshTier });
     if (
       summary?.ok &&
       !summary.disabled &&
@@ -3667,16 +3675,28 @@ export async function startSidecarServer({
     isEnabled: isQuotaEnabledFn,
     isPassiveOnly: async () => (await getServerAntiBanPolicyFn()).blockActiveQuotaRpc,
   });
+  const isOwnerActive = () => leaderLease.isLeader();
+  const resolveLatestCdpState = async () => {
+    const [themes, prefs] = await Promise.all([storage.getThemes(), storage.getPrefs()]);
+    const liteMode = Boolean(prefs?.liteMode);
+    return {
+      themes: { ...themes, liteMode },
+      hostLanguage: prefs?.language === 'en' ? 'en' : 'zh-CN',
+      liteMode,
+    };
+  };
   let hudPublisher = null;
   const cdpBridge = createCdpThemeBridge(paths, {
     onHudStateChange() {
-      if (leaderLease.isLeader()) {
+      if (isOwnerActive()) {
         void hudPublisher?.refreshFromDb?.();
       }
     },
+    isOwnerActive,
+    resolveLatestState: resolveLatestCdpState,
   });
   hudPublisher = createHudTelemetryPublisher(paths, storage, cdpBridge, sharedQuotaClient, {
-    isLeader: () => leaderLease.isLeader(),
+    isLeader: isOwnerActive,
   });
 
   let latestWorkerEtag = '';
@@ -3685,7 +3705,11 @@ export async function startSidecarServer({
     : spawnWorkerSupervisor(paths, {
         scanIntervalMs,
         onUpdated(msg) {
+          const prevEtag = latestWorkerEtag;
           if (msg?.etag) latestWorkerEtag = String(msg.etag);
+          if (msg?.etag && prevEtag && String(msg.etag) !== prevEtag) {
+            sharedQuotaClient.notifyActivity?.();
+          }
           void hudPublisher.refreshFromDb();
         },
       });
@@ -3950,10 +3974,7 @@ export async function startSidecarServer({
     } else {
       sharedAccountManager.stopLifecycleWatcher();
       sharedMemoryManager.stopAutoGuard();
-      void storage
-        .getThemes()
-        .then((themes) => cdpBridge.sync(themes, { antiBanBlockHostInject: true }))
-        .catch(() => {});
+      cdpBridge.relinquish?.();
     }
   };
 
@@ -3975,10 +3996,11 @@ export async function startSidecarServer({
   let shutdownPromise = null;
   let ownerLsWatchdog = null;
 
-  const shutdown = async () => {
+  const shutdown = async ({ preserveHostDom = false } = {}) => {
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
       const wasLeader = leaderLease.isLeader();
+      const keepHostDom = Boolean(preserveHostDom || !wasLeader);
       ownerLsWatchdog?.stop?.();
       leaderLease.stop();
       clearTimeout(activeViewTimer);
@@ -3993,7 +4015,7 @@ export async function startSidecarServer({
       } catch {
         // Ignore watcher close error
       }
-      await cdpBridge.dispose().catch(() => {});
+      await cdpBridge.dispose({ preserveHostDom: keepHostDom }).catch(() => {});
       if (process.env.AGY_DISABLE_EXTENSIONS !== '1' && process.env.AGY_DISABLE_EXTENSIONS !== 'true') {
         for (const ext of installedExtensions) {
           if (typeof ext?.onShutdown === 'function') {
@@ -4001,7 +4023,7 @@ export async function startSidecarServer({
           }
         }
       }
-      if (!skipWorker && wasLeader && startupHostEnv.hasWindowsHost) {
+      if (!skipWorker && wasLeader && !preserveHostDom && startupHostEnv.hasWindowsHost) {
         try {
           const themes = await storage.getThemes();
           const status = await getBackdropStatus(paths, themes);
@@ -4024,8 +4046,9 @@ export async function startSidecarServer({
       checkIntervalMs: 5_000,
       probeTimeoutMs: 1_500,
       maxConsecutiveFailures: 3,
+      requireInitialReachable: true,
       onOrphaned: () => {
-        void shutdown().finally(() => process.exit(0));
+        void shutdown({ preserveHostDom: true }).finally(() => process.exit(0));
       },
     });
     ownerLsWatchdog.start();

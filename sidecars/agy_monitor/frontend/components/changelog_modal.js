@@ -13,6 +13,17 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.3.2",
+    date: "2026-11-29",
+    title: "防封回调「仅禁高危」、PR #11、多屏缩放与 RPC 节流",
+    items: [
+      "【默认档位】防封默认切回 **仅禁高危**，只禁多账号切号，**保留原有壁纸、状态栏与免 TUN 代理**不被改动。",
+      "【交接防闪】吸纳 PR #11（@GreenNa717）：CDP 失权熔断、**退位保留新实例宿主 DOM**、补注前重读磁盘最新配置，租约变更 30ms 内退位。",
+      "【多屏缩放】修复多屏不同缩放比下 **桌宠右键菜单/二级菜单飞偏**、跨屏拖拽跳变与锁徽章错位，全程改用 Win32 物理像素定位。",
+      "【RPC 节流】`GetUserStatus` 独立缓存 **30 分钟**，额度轮询活跃 **2 分钟** / 挂机闲置退避 **10 分钟**（防闲置自锁 + 失败指数退避），挂机 scoped RPC 降约 **95%**。",
+    ],
+  },
+  {
     version: "1.3.1",
     date: "2026-11-29",
     title: "更新公告全面瘦身与主次高亮排版",
@@ -412,7 +423,7 @@ async function requestChangelogJson(apiFetch, url, options = {}) {
 export function createChangelogModal({
   apiFetch,
   t,
-  initialVersion = "1.3.1",
+  initialVersion = "1.3.2",
   onVersionApplied,
   onToast,
 } = {}) {

@@ -29,6 +29,13 @@ const MAX_RESPONSE_BYTES = 512 * 1024;
 const ALLOWED_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const DEFAULT_STATUSLINE_MAX_AGE_MS = 180_000;
 const MAX_STALE_FALLBACK_AGE_MS = 10 * 60_000;
+const DEFAULT_QUOTA_TTL_MS = 120_000;
+const DEFAULT_IDLE_AFTER_MS = 5 * 60_000;
+const DEFAULT_IDLE_TTL_MS = 10 * 60_000;
+const DEFAULT_USER_STATUS_TTL_MS = 30 * 60_000;
+const DEFAULT_USER_STATUS_RETRY_MS = 5 * 60_000;
+const DEFAULT_ERROR_BACKOFF_BASE_MS = 30_000;
+const DEFAULT_ERROR_BACKOFF_MAX_MS = 5 * 60_000;
 const STATUSLINE_BRIDGE_MARKER = 'agy_statusline_bridge.mjs';
 
 function hasExpiredResetWindow(summary, nowMs) {
@@ -800,7 +807,13 @@ export function callGetUserStatus({
 export function createQuotaClient({
   paths = null,
   env = process.env,
-  ttlMs = 60_000,
+  ttlMs = DEFAULT_QUOTA_TTL_MS,
+  idleAfterMs = DEFAULT_IDLE_AFTER_MS,
+  idleTtlMs = DEFAULT_IDLE_TTL_MS,
+  userStatusTtlMs = DEFAULT_USER_STATUS_TTL_MS,
+  userStatusRetryMs = DEFAULT_USER_STATUS_RETRY_MS,
+  errorBackoffBaseMs = DEFAULT_ERROR_BACKOFF_BASE_MS,
+  errorBackoffMaxMs = DEFAULT_ERROR_BACKOFF_MAX_MS,
   minForceIntervalMs = 5_000,
   statusLineMaxAgeMs = DEFAULT_STATUSLINE_MAX_AGE_MS,
   timeoutMs = 3_500,
@@ -818,10 +831,43 @@ export function createQuotaClient({
         : fetcher === callRetrieveUserQuotaSummary
           ? callGetUserStatus
           : null;
+  const effectiveIdleTtlMs = Math.max(Number(ttlMs) || 0, Number(idleTtlMs) || 0);
   let cached = null;
   let lastAttemptAtMs = 0;
+  let lastActivityAtMs = now();
+  let consecutiveErrors = 0;
+  let lastErrorAtMs = 0;
+  let lastErrorResult = null;
+  let cachedTierMeta = null;
+  let cachedTierFetchedAtMs = 0;
+  let cachedTierAttemptedAtMs = 0;
+  let cachedTierKey = '';
   let inFlight = null;
   let lastSource = '';
+
+  function notifyActivity(ts = now()) {
+    const resolved = Number(ts);
+    if (Number.isFinite(resolved) && resolved > lastActivityAtMs) {
+      lastActivityAtMs = resolved;
+    }
+  }
+
+  function isIdleAt(ts = now()) {
+    const threshold = Number(idleAfterMs) || 0;
+    return threshold > 0 && ts - lastActivityAtMs >= threshold;
+  }
+
+  function getEffectiveTtlMs(ts = now()) {
+    return isIdleAt(ts) ? effectiveIdleTtlMs : Number(ttlMs) || 0;
+  }
+
+  function getErrorBackoffMs() {
+    if (consecutiveErrors <= 0) return 0;
+    const base = Math.max(0, Number(errorBackoffBaseMs) || 0);
+    const max = Math.max(base, Number(errorBackoffMaxMs) || base);
+    if (base <= 0) return 0;
+    return Math.min(max, base * 2 ** Math.min(consecutiveErrors - 1, 5));
+  }
 
   async function checkEnabled() {
     if (typeof isEnabled !== 'function') return true;
@@ -841,7 +887,7 @@ export function createQuotaClient({
     }
   }
 
-  async function getQuotaSummary({ force = false } = {}) {
+  async function getQuotaSummary({ force = false, refreshTier = false } = {}) {
     const currentNow = now();
 
     if (!(await checkEnabled())) {
@@ -869,6 +915,9 @@ export function createQuotaClient({
       if (slQuota && slQuota.available) {
         cached = slQuota;
         lastSource = 'official_statusline';
+        consecutiveErrors = 0;
+        lastErrorAtMs = 0;
+        lastErrorResult = null;
         return slQuota;
       }
     }
@@ -890,14 +939,45 @@ export function createQuotaClient({
       };
     }
 
+    // Only explicit forced refreshes count as active signals here; passive polls
+    // (`force: false`) must NEVER reset `lastActivityAtMs` so idle backoff works.
+    if (force) {
+      notifyActivity(currentNow);
+    }
+
+    const effectiveTtlMs = getEffectiveTtlMs(currentNow);
+    const resetExpired = cached ? hasExpiredResetWindow(cached, currentNow) : false;
+
     if (cached) {
       const age = currentNow - cached.fetchedAtMs;
-      const resetExpired = hasExpiredResetWindow(cached, currentNow);
-      if (!force && !resetExpired && age >= 0 && age < ttlMs) {
+      if (!force && !resetExpired && age >= 0 && age < effectiveTtlMs) {
         return cached;
       }
       if ((force || resetExpired) && currentNow - lastAttemptAtMs < minForceIntervalMs) {
         return cached;
+      }
+    } else if (force && currentNow - lastAttemptAtMs < minForceIntervalMs && lastErrorResult) {
+      return lastErrorResult;
+    }
+
+    // Exponential backoff on consecutive LS RPC failures during passive polling
+    if (!force && consecutiveErrors > 0 && lastErrorAtMs > 0) {
+      const backoffMs = getErrorBackoffMs();
+      if (backoffMs > 0 && currentNow - lastErrorAtMs >= 0 && currentNow - lastErrorAtMs < backoffMs) {
+        if (cached) {
+          const cachedAge = currentNow - (Number(cached.fetchedAtMs) || 0);
+          if (cachedAge >= 0 && cachedAge <= MAX_STALE_FALLBACK_AGE_MS && !resetExpired) {
+            return {
+              ...cached,
+              stale: true,
+              code: lastErrorResult?.code || 'fetch_failed',
+              error: lastErrorResult?.error || '获取官方配额失败',
+            };
+          }
+        }
+        if (lastErrorResult) {
+          return lastErrorResult;
+        }
       }
     }
 
@@ -927,24 +1007,59 @@ export function createQuotaClient({
         const raw = await fetcher({ address, csrfToken, timeoutMs });
         const normalized = normalizeQuotaSummary(raw, now(), { source: 'official_local_ls' });
         if (effectiveUserStatusFetcher) {
-          try {
-            const statusPayload = await effectiveUserStatusFetcher({
-              address,
-              csrfToken,
-              timeoutMs: Math.min(timeoutMs, 2500),
-            });
-            const tierMeta = extractTierFromUserStatus(statusPayload);
-            if (tierMeta?.planTier) {
-              normalized.planTier = tierMeta.planTier;
-              normalized.rawTierName = tierMeta.rawTierName;
-              if (tierMeta.rawTierId) normalized.rawTierId = tierMeta.rawTierId;
+          const tierKey = `${address}|${csrfToken}`;
+          const tierNow = now();
+          const keyChanged = tierKey !== cachedTierKey;
+          const hasFreshTier =
+            !keyChanged &&
+            Boolean(cachedTierMeta?.planTier) &&
+            tierNow - cachedTierFetchedAtMs >= 0 &&
+            tierNow - cachedTierFetchedAtMs < userStatusTtlMs;
+          const inErrorCooldown =
+            !keyChanged &&
+            !cachedTierMeta?.planTier &&
+            cachedTierAttemptedAtMs > 0 &&
+            tierNow - cachedTierAttemptedAtMs >= 0 &&
+            tierNow - cachedTierAttemptedAtMs < userStatusRetryMs;
+          const shouldFetchTier =
+            Boolean(refreshTier) || keyChanged || (!hasFreshTier && !inErrorCooldown);
+
+          if (shouldFetchTier) {
+            cachedTierKey = tierKey;
+            cachedTierAttemptedAtMs = tierNow;
+            try {
+              const statusPayload = await effectiveUserStatusFetcher({
+                address,
+                csrfToken,
+                timeoutMs: Math.min(timeoutMs, 2500),
+              });
+              const tierMeta = extractTierFromUserStatus(statusPayload);
+              if (tierMeta?.planTier) {
+                cachedTierMeta = tierMeta;
+                cachedTierFetchedAtMs = now();
+              } else if (keyChanged || refreshTier) {
+                cachedTierMeta = null;
+                cachedTierFetchedAtMs = 0;
+              }
+            } catch {
+              // Optional tier lookup must never fail quota summary
+              if (keyChanged) {
+                cachedTierMeta = null;
+                cachedTierFetchedAtMs = 0;
+              }
             }
-          } catch {
-            // Optional tier lookup must never fail quota summary
+          }
+          if (cachedTierMeta?.planTier) {
+            normalized.planTier = cachedTierMeta.planTier;
+            normalized.rawTierName = cachedTierMeta.rawTierName;
+            if (cachedTierMeta.rawTierId) normalized.rawTierId = cachedTierMeta.rawTierId;
           }
         }
         cached = normalized;
         lastSource = 'official_local_ls';
+        consecutiveErrors = 0;
+        lastErrorAtMs = 0;
+        lastErrorResult = null;
         return normalized;
       } catch (err) {
         const code = typeof err?.code === 'string' ? err.code : 'fetch_failed';
@@ -953,6 +1068,19 @@ export function createQuotaClient({
             ? err.message.trim().slice(0, 180)
             : '获取官方配额失败';
         const nowAfterErr = now();
+        consecutiveErrors += 1;
+        lastErrorAtMs = nowAfterErr;
+        const errResult = {
+          ok: false,
+          available: false,
+          stale: false,
+          source: 'official_local_ls',
+          code,
+          error: message,
+          fetchedAtMs: nowAfterErr,
+          groups: [],
+        };
+        lastErrorResult = errResult;
         const cachedAge = cached ? nowAfterErr - (Number(cached.fetchedAtMs) || 0) : Infinity;
         if (cached && cachedAge >= 0 && cachedAge <= MAX_STALE_FALLBACK_AGE_MS && !hasExpiredResetWindow(cached, nowAfterErr)) {
           return {
@@ -965,16 +1093,7 @@ export function createQuotaClient({
         if (cached && (cachedAge > MAX_STALE_FALLBACK_AGE_MS || hasExpiredResetWindow(cached, nowAfterErr))) {
           cached = null;
         }
-        return {
-          ok: false,
-          available: false,
-          stale: false,
-          source: 'official_local_ls',
-          code,
-          error: message,
-          fetchedAtMs: nowAfterErr,
-          groups: [],
-        };
+        return errResult;
       } finally {
         inFlight = null;
       }
@@ -986,6 +1105,22 @@ export function createQuotaClient({
   function clearCache() {
     cached = null;
     lastAttemptAtMs = 0;
+    consecutiveErrors = 0;
+    lastErrorAtMs = 0;
+    lastErrorResult = null;
+    cachedTierMeta = null;
+    cachedTierFetchedAtMs = 0;
+    cachedTierAttemptedAtMs = 0;
+    cachedTierKey = '';
+  }
+
+  function getThrottleState(ts = now()) {
+    return {
+      isIdle: isIdleAt(ts),
+      effectiveTtlMs: getEffectiveTtlMs(ts),
+      consecutiveErrors,
+      tierCached: Boolean(cachedTierMeta?.planTier),
+    };
   }
 
   function getComplianceStatus(opts = {}) {
@@ -1042,6 +1177,8 @@ export function createQuotaClient({
   return {
     getQuotaSummary,
     clearCache,
+    notifyActivity,
+    getThrottleState,
     getComplianceStatus,
   };
 }

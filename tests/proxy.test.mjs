@@ -239,7 +239,7 @@ test('proxy_manager: live HTTP CONNECT & SOCKS5 (with auth) tunnel connectivity 
   }
 });
 
-test('proxy integration: safe default OFF under medium anti-ban, API validation/persistence when unlocked, native main hook, and Other tab layout', async () => {
+test('proxy integration: default ON under high-only anti-ban, blocked under medium/strict, API validation/persistence, native main hook, and Other tab layout', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-proxy-int-'));
   try {
     const paths = resolvePaths({
@@ -249,11 +249,11 @@ test('proxy integration: safe default OFF under medium anti-ban, API validation/
     });
     const storage = createStorage(paths);
 
-    // 1. Default prefs enable medium anti-ban and keep proxy disabled by default
+    // 1. Default prefs enable high-risk-only anti-ban and keep proxy enabled by default
     const initPrefs = await storage.getPrefs();
-    assert.equal(initPrefs.antiBanLevel, 'medium');
+    assert.equal(initPrefs.antiBanLevel, 'high');
     assert.equal(initPrefs.antiBanMode, true);
-    assert.equal(initPrefs.proxy.enabled, false);
+    assert.equal(initPrefs.proxy.enabled, true);
     assert.equal(initPrefs.proxy.mode, 'auto');
 
     // 2. Sidecar API routes
@@ -266,14 +266,17 @@ test('proxy integration: safe default OFF under medium anti-ban, API validation/
     assert.equal(typeof postTest, 'function');
 
     const prefResp = await getPrefs();
-    assert.equal(prefResp.proxy.enabled, false);
+    assert.equal(prefResp.proxy.enabled, true);
     assert.equal(typeof prefResp.proxyStatus.state, 'string');
 
-    // Under default medium anti-ban, proxy config writes are blocked (403)
+    // Switching to medium anti-ban disables and blocks proxy config writes (403)
+    const medResp = await postAntiBan({ level: 'medium' });
+    assert.equal(medResp.ok, true);
+    assert.equal(medResp.antiBanLevel, 'medium');
     const blockedResp = await postProxy({ enabled: true, url: 'http://127.0.0.1:7897' });
     assert.equal(blockedResp.status, 403);
 
-    // Switching to 'high' (high-risk only) unlocks proxy while still blocking multi-account
+    // Switching back to 'high' (high-risk only) unlocks proxy while still blocking multi-account
     const highResp = await postAntiBan({ level: 'high' });
     assert.equal(highResp.ok, true);
     assert.equal(highResp.antiBanLevel, 'high');
@@ -343,7 +346,7 @@ test('proxy integration: safe default OFF under medium anti-ban, API validation/
     const antiBanInputTag = html.match(/<input[^>]*id="otherAntiBanToggle"[^>]*>/i)?.[0] || '';
     const proxyInputTag = html.match(/<input[^>]*id="otherProxyToggle"[^>]*>/i)?.[0] || '';
     assert.match(antiBanInputTag, /\schecked(?=[\s/>=])/i);
-    assert.doesNotMatch(proxyInputTag, /\schecked(?=[\s/>=])/i);
+    assert.match(proxyInputTag, /\schecked(?=[\s/>=])/i);
 
     // 5. Frontend bundle compiles cleanly with updated other_hub.js
     const bundle = await buildFrontendBundle(frontendDir);

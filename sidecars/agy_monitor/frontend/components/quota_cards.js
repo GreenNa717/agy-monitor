@@ -363,20 +363,21 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
       card.appendChild(rows);
 
       card.addEventListener("click", () => {
-        void refresh({ force: true });
+        void refresh({ force: true, refreshTier: true });
       });
 
       container.appendChild(card);
     });
   }
 
-  async function refresh({ force = false } = {}) {
+  async function refresh({ force = false, refreshTier = false } = {}) {
     if (destroyed || !container || !enabled || inFlight) return null;
     inFlight = true;
     container.classList.add("is-refreshing");
 
     try {
-      const data = await requestQuotaJson(apiFetch, `/api/quota${force ? "?force=1" : ""}`);
+      const qs = force ? (refreshTier ? "?force=1&refreshTier=1" : "?force=1") : "";
+      const data = await requestQuotaJson(apiFetch, `/api/quota${qs}`);
       if (destroyed || !enabled) return null;
       if (data && data.disabled) {
         setEnabled(false);

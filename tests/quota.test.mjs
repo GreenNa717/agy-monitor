@@ -356,3 +356,126 @@ test('extractTierFromUserStatus prefers userTier over generic planInfo.planName 
   assert.equal(okRes.ok, true);
   assert.equal(okRes.groups.length, 2);
 });
+
+test('createQuotaClient caches GetUserStatus, backs off during idle without self-lock, and applies error backoff', async () => {
+  const startNow = Date.parse('2026-11-29T10:00:00Z');
+  let fakeNow = startNow;
+  let quotaCalls = 0;
+  let statusCalls = 0;
+  let shouldFailQuota = false;
+  const freshQuotaPayload = {
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          {
+            bucketId: 'gemini-5h',
+            remainingFraction: 0.85,
+            resetTime: new Date(startNow + 2 * 3600_000).toISOString(),
+          },
+        ],
+      },
+    ],
+  };
+
+  const client = createQuotaClient({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:20001',
+      ANTIGRAVITY_CSRF_TOKEN: 'csrf-throttle-test',
+    },
+    ttlMs: 120_000,
+    idleAfterMs: 5 * 60_000,
+    idleTtlMs: 10 * 60_000,
+    userStatusTtlMs: 30 * 60_000,
+    userStatusRetryMs: 5 * 60_000,
+    errorBackoffBaseMs: 30_000,
+    errorBackoffMaxMs: 5 * 60_000,
+    minForceIntervalMs: 5_000,
+    now: () => fakeNow,
+    fetcher: async () => {
+      quotaCalls += 1;
+      if (shouldFailQuota) {
+        throw new Error('LS temporarily unreachable');
+      }
+      return freshQuotaPayload;
+    },
+    userStatusFetcher: async () => {
+      statusCalls += 1;
+      return {
+        userStatus: {
+          userTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+        },
+      };
+    },
+  });
+
+  // 1. Initial call fetches both RetrieveUserQuotaSummary and GetUserStatus once
+  const r1 = await client.getQuotaSummary({ force: false });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.planTier, 'Google AI Pro');
+  assert.equal(quotaCalls, 1);
+  assert.equal(statusCalls, 1);
+
+  // 2. Subsequent active refresh (2.5m later) AND forced token-activity refresh reuse cached GetUserStatus
+  fakeNow += 150_000;
+  const r2 = await client.getQuotaSummary({ force: false });
+  assert.equal(r2.planTier, 'Google AI Pro');
+  assert.equal(quotaCalls, 2);
+  assert.equal(statusCalls, 1, 'GetUserStatus must be cached across normal quota polls');
+
+  fakeNow += 10_000;
+  const r3 = await client.getQuotaSummary({ force: true });
+  assert.equal(r3.planTier, 'Google AI Pro');
+  assert.equal(quotaCalls, 3);
+  assert.equal(statusCalls, 1, 'Routine force refresh (e.g. token activity) must reuse cached tier');
+
+  // Explicit refreshTier: true re-fetches GetUserStatus (e.g. manual click or account capture)
+  fakeNow += 10_000;
+  await client.getQuotaSummary({ force: true, refreshTier: true });
+  assert.equal(quotaCalls, 4);
+  assert.equal(statusCalls, 2);
+
+  // 3. Idle backoff without anti-idle self-lock:
+  // Advance 6 min (> 5m idleAfterMs) -> enters idle mode (10m idleTtlMs).
+  // Repeated passive polls at +6m and +8m MUST NOT fetch and MUST NOT reset idle timer.
+  fakeNow += 6 * 60_000;
+  assert.equal(client.getThrottleState().isIdle, true);
+  assert.equal(client.getThrottleState().effectiveTtlMs, 10 * 60_000);
+  await client.getQuotaSummary({ force: false });
+  assert.equal(quotaCalls, 4, 'Passive poll at 6m idle must hit 10m idle TTL cache');
+
+  fakeNow += 2 * 60_000; // total 8m since last fetch, still < 10m idleTtlMs
+  assert.equal(client.getThrottleState().isIdle, true);
+  await client.getQuotaSummary({ force: false });
+  assert.equal(quotaCalls, 4, 'Repeated passive polls must NOT self-lock out of idle backoff');
+
+  // Genuine activity notification immediately restores active 2m TTL
+  client.notifyActivity(fakeNow);
+  assert.equal(client.getThrottleState().isIdle, false);
+  assert.equal(client.getThrottleState().effectiveTtlMs, 120_000);
+  await client.getQuotaSummary({ force: false });
+  assert.equal(quotaCalls, 5, 'Genuine activity immediately restores active TTL refresh');
+  assert.equal(statusCalls, 2, 'GetUserStatus still cached within 30m TTL');
+
+  // 4. Error exponential backoff prevents hammering dead LS on passive polls
+  client.clearCache();
+  shouldFailQuota = true;
+  fakeNow += 10_000;
+  const err1 = await client.getQuotaSummary({ force: false });
+  assert.equal(err1.ok, false);
+  assert.equal(quotaCalls, 6);
+
+  // 10s later (< 30s backoff) passive poll returns cached error with 0 RPC
+  fakeNow += 10_000;
+  const errBackoff = await client.getQuotaSummary({ force: false });
+  assert.equal(errBackoff.ok, false);
+  assert.equal(quotaCalls, 6, 'Passive poll within error backoff must not hit LS');
+
+  // Manual force: true bypasses error backoff after minForceIntervalMs and recovers when LS is back
+  shouldFailQuota = false;
+  const recovered = await client.getQuotaSummary({ force: true });
+  assert.equal(recovered.ok, true);
+  assert.equal(quotaCalls, 7);
+  assert.equal(statusCalls, 3, 'clearCache invalidated tier cache so recovery fetches tier once');
+  assert.equal(client.getThrottleState().consecutiveErrors, 0);
+});
