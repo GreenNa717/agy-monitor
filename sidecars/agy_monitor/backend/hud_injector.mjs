@@ -38,7 +38,7 @@ function loadRawFs() {
 
 const { fs, fsp } = loadRawFs();
 
-export const NATIVE_HUD_VERSION = '2.3.1';
+export const NATIVE_HUD_VERSION = '2.3.2';
 export const NATIVE_HUD_HEARTBEAT_TTL_MS = 14_000;
 export const HOST_WALLPAPER_STYLE_ID = 'agy-monitor-cdp-theme';
 
@@ -1773,6 +1773,7 @@ export function buildNativeHudRendererScript() {
   var VERSION = ${JSON.stringify(NATIVE_HUD_VERSION)};
   var HOST_ID = 'agy-monitor-native-hud';
   var PORTAL_ID = 'agy-monitor-native-hud-portal';
+  var PROJECT_AGO_STYLE_ID = 'agy-mon-project-ago-style';
   var LEGACY_HUD_ID = 'agy-monitor-cdp-hud';
   var LEGACY_STYLE_ID = 'agy-monitor-cdp-hud-style';
   var LEGACY_POP_ID = 'agy-monitor-cdp-hud-popover';
@@ -1863,6 +1864,175 @@ export function buildNativeHudRendererScript() {
     }
     var days = diff / 86400000;
     return days.toFixed(1).replace(/\\.0$/, '') + 'd';
+  }
+
+  function fmtProjectAgo(modifiedMs, nowMs) {
+    var t = Number(modifiedMs) || 0;
+    if (t <= 0) return null;
+    var diff = Math.max(0, (nowMs || Date.now()) - t);
+    var mins = Math.max(1, Math.floor(diff / 60000));
+    if (mins < 60) return { text: mins + 'm', tier: 'active' };
+    var hours = Math.floor(mins / 60);
+    if (hours < 24) return { text: hours + 'h', tier: 'active' };
+    var days = Math.floor(hours / 24);
+    var tier = days >= 30 ? 'dormant' : days >= 14 ? 'stale' : 'active';
+    return { text: days + 'd', tier: tier };
+  }
+
+  var PROJECT_AGO_CSS = [
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago {',
+    '  position: absolute !important;',
+    '  top: 50% !important;',
+    '  right: 10px !important;',
+    '  transform: translateY(-50%) !important;',
+    '  pointer-events: none !important;',
+    '  user-select: none !important;',
+    '  font-size: 12px !important;',
+    '  font-weight: 400 !important;',
+    '  line-height: 1 !important;',
+    '  font-variant-numeric: tabular-nums !important;',
+    '  letter-spacing: 0.01em !important;',
+    '  white-space: nowrap !important;',
+    '  color: rgba(255, 255, 255, 0.48) !important;',
+    '  transition: right 0.14s ease, color 0.14s ease !important;',
+    '  z-index: 2 !important;',
+    '}',
+    'html.light [data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago,',
+    '[data-theme="light"] [data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago {',
+    '  color: rgba(15, 23, 42, 0.50) !important;',
+    '}',
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago[data-age-tier="stale"] {',
+    '  color: rgba(245, 194, 107, 0.85) !important;',
+    '}',
+    'html.light [data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago[data-age-tier="stale"],',
+    '[data-theme="light"] [data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago[data-age-tier="stale"] {',
+    '  color: rgba(180, 108, 16, 0.88) !important;',
+    '}',
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago[data-age-tier="dormant"] {',
+    '  color: rgba(248, 138, 128, 0.88) !important;',
+    '}',
+    'html.light [data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago[data-age-tier="dormant"],',
+    '[data-theme="light"] [data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago[data-age-tier="dormant"] {',
+    '  color: rgba(196, 58, 48, 0.90) !important;',
+    '}',
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:hover > .agy-project-last-ago,',
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:focus-within > .agy-project-last-ago,',
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:has([data-testid="project-header-actions"] [aria-expanded="true"], [data-testid="project-header-actions"] [data-state="open"]) > .agy-project-last-ago {',
+    '  right: 60px !important;',
+    '}',
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:hover [data-testid="project-header"],',
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:focus-within [data-testid="project-header"],',
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:has([data-testid="project-header-actions"] [aria-expanded="true"], [data-testid="project-header-actions"] [data-state="open"]) [data-testid="project-header"] {',
+    '  padding-right: 96px !important;',
+    '}'
+  ].join('\\n');
+
+  var cachedProjectMapRef = null;
+  var cachedProjectLowerMap = null;
+  var lastProjectAgoRenderAt = 0;
+  var projectAgoTimer = 0;
+
+  function ensureProjectAgoStyle() {
+    if (!document.head) return;
+    var el = document.getElementById(PROJECT_AGO_STYLE_ID);
+    if (!el) {
+      el = document.createElement('style');
+      el.id = PROJECT_AGO_STYLE_ID;
+      el.textContent = PROJECT_AGO_CSS;
+      document.head.appendChild(el);
+    }
+  }
+
+  function findDirectProjectAgoBadge(container) {
+    if (!container || !container.children) return null;
+    for (var i = 0; i < container.children.length; i++) {
+      var ch = container.children[i];
+      if (ch && ch.getAttribute && ch.getAttribute('data-agy-project-ago') === '1') return ch;
+    }
+    return null;
+  }
+
+  function cleanupProjectAgoBadges() {
+    try {
+      var st = document.getElementById(PROJECT_AGO_STYLE_ID);
+      if (st && st.parentNode) st.parentNode.removeChild(st);
+      var badges = document.querySelectorAll('[data-agy-project-ago="1"]');
+      for (var i = 0; i < badges.length; i++) {
+        if (badges[i] && badges[i].parentNode) badges[i].parentNode.removeChild(badges[i]);
+      }
+      var marked = document.querySelectorAll('[data-agy-has-project-ago="1"]');
+      for (var j = 0; j < marked.length; j++) {
+        marked[j].removeAttribute('data-agy-has-project-ago');
+      }
+    } catch (e) {}
+  }
+
+  function renderProjectLastActive() {
+    if (state.disposed) return;
+    var map = state.data && state.data.projectLastActive && typeof state.data.projectLastActive === 'object'
+      ? state.data.projectLastActive
+      : null;
+    if (!map) return;
+    if (map !== cachedProjectMapRef) {
+      cachedProjectMapRef = map;
+      cachedProjectLowerMap = Object.create(null);
+      var keys = Object.keys(map);
+      for (var k = 0; k < keys.length; k++) {
+        var mk = keys[k];
+        var mv = Number(map[mk]) || 0;
+        if (mv > 0) {
+          var low = mk.toLowerCase();
+          if (!cachedProjectLowerMap[low] || mv > cachedProjectLowerMap[low]) {
+            cachedProjectLowerMap[low] = mv;
+          }
+        }
+      }
+    }
+    var containers = document.querySelectorAll('[data-testid="project-header-container"]');
+    if (!containers || !containers.length) return;
+    ensureProjectAgoStyle();
+    var nowMs = Date.now();
+    lastProjectAgoRenderAt = nowMs;
+    for (var i = 0; i < containers.length; i++) {
+      var box = containers[i];
+      if (!box) continue;
+      var btn = box.querySelector('[data-testid="project-header"]');
+      if (!btn) continue;
+      var label = String(btn.getAttribute('data-project-label') || btn.textContent || '').trim();
+      var ts = 0;
+      if (label) {
+        ts = Number(map[label]) || (cachedProjectLowerMap ? Number(cachedProjectLowerMap[label.toLowerCase()]) : 0) || 0;
+      }
+      var info = ts > 0 ? fmtProjectAgo(ts, nowMs) : null;
+      var badge = findDirectProjectAgoBadge(box);
+      if (!info) {
+        if (badge && badge.parentNode) badge.parentNode.removeChild(badge);
+        if (box.getAttribute('data-agy-has-project-ago') === '1') {
+          box.removeAttribute('data-agy-has-project-ago');
+        }
+        continue;
+      }
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'agy-project-last-ago';
+        badge.setAttribute('data-agy-project-ago', '1');
+        badge.setAttribute('aria-hidden', 'true');
+        box.appendChild(badge);
+      }
+      if (badge.textContent !== info.text) badge.textContent = info.text;
+      if (badge.getAttribute('data-age-tier') !== info.tier) badge.setAttribute('data-age-tier', info.tier);
+      if (box.getAttribute('data-agy-has-project-ago') !== '1') {
+        box.setAttribute('data-agy-has-project-ago', '1');
+      }
+    }
+  }
+
+  function scheduleProjectAgoRender() {
+    if (state.disposed || isHudComposing || projectAgoTimer) return;
+    projectAgoTimer = setTimeout(function () {
+      projectAgoTimer = 0;
+      renderProjectLastActive();
+    }, 220);
   }
 
   function pickQuotaColor(pct) {
@@ -2835,7 +3005,7 @@ export function buildNativeHudRendererScript() {
   var rafId = 0;
   var domObs = null;
   if (typeof MutationObserver === 'function' && document.body) {
-    domObs = new MutationObserver(function () {
+    domObs = new MutationObserver(function (mutations) {
       if (state.disposed || isHudComposing) return;
       if (!host.isConnected) {
         if (!rafId) {
@@ -2844,6 +3014,24 @@ export function buildNativeHudRendererScript() {
             ensureDocked();
             render();
           });
+        }
+      }
+      if (state.data && state.data.projectLastActive && mutations && mutations.length) {
+        for (var mi = 0; mi < mutations.length; mi++) {
+          var added = mutations[mi].addedNodes;
+          if (!added || !added.length) continue;
+          for (var ai = 0; ai < added.length; ai++) {
+            var an = added[ai];
+            if (an && an.nodeType === 1 && !(an.getAttribute && an.getAttribute('data-agy-project-ago') === '1')) {
+              if (
+                (an.getAttribute && an.getAttribute('data-testid') === 'project-header-container') ||
+                (an.querySelector && an.querySelector('[data-testid="project-header-container"]'))
+              ) {
+                scheduleProjectAgoRender();
+                return;
+              }
+            }
+          }
         }
       }
     });
@@ -2867,10 +3055,14 @@ export function buildNativeHudRendererScript() {
       lastRoutePath = curPath;
       ensureDocked();
       render();
+      renderProjectLastActive();
       return;
     }
     if (!host.isConnected) {
       if (ensureDocked()) render();
+    }
+    if (state.data && state.data.projectLastActive && Date.now() - lastProjectAgoRenderAt >= 30000) {
+      renderProjectLastActive();
     }
   }, 2000);
 
@@ -2880,6 +3072,7 @@ export function buildNativeHudRendererScript() {
     clearInterval(selfHealTimer);
     stopTipTrack();
     if (rafId) cancelAnimationFrame(rafId);
+    if (projectAgoTimer) { clearTimeout(projectAgoTimer); projectAgoTimer = 0; }
     try { if (domObs) domObs.disconnect(); } catch (e) {}
     try { if (themeObs) themeObs.disconnect(); } catch (e) {}
     try { if (footerResizeObs) footerResizeObs.disconnect(); } catch (e) {}
@@ -2889,6 +3082,7 @@ export function buildNativeHudRendererScript() {
     document.removeEventListener('mousedown', onDocClick, true);
     document.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('resize', onResize);
+    cleanupProjectAgoBadges();
     if (host.parentNode) host.parentNode.removeChild(host);
     if (portalHost.parentNode) portalHost.parentNode.removeChild(portalHost);
     if (window.__agyMonitorNativeHud && window.__agyMonitorNativeHud.version === VERSION) {
@@ -2906,9 +3100,13 @@ export function buildNativeHudRendererScript() {
     if (isStaleInstance()) return { hudInjected: false };
     if (payload && typeof payload === 'object') {
       var prevGuideUri = (state.data && state.data.guideImageDataUri) || '';
+      var prevProjMap = (state.data && state.data.projectLastActive) || null;
       var nextData = payload;
       if (nextData.guideImageDataUri === undefined && prevGuideUri) {
         nextData = Object.assign({}, nextData, { guideImageDataUri: prevGuideUri });
+      }
+      if ((!nextData.projectLastActive || typeof nextData.projectLastActive !== 'object') && prevProjMap) {
+        nextData = Object.assign({}, nextData, { projectLastActive: prevProjMap });
       }
       state.data = nextData;
       var inc = nextData.display;
@@ -2928,6 +3126,7 @@ export function buildNativeHudRendererScript() {
     syncTheme();
     var docked = ensureDocked();
     if (docked) render();
+    renderProjectLastActive();
     var patch = state.dirtyDisplayPatch;
     if (patch) state.dirtyDisplayPatch = null;
     return {
@@ -3510,6 +3709,10 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         quotaQueryEnabled: telemetry.quotaQueryEnabled !== false,
         quota: telemetry.quotaQueryEnabled === false ? null : (telemetry.quota && typeof telemetry.quota === 'object' ? telemetry.quota : null),
         sessions: Array.isArray(telemetry.sessions) ? telemetry.sessions : [],
+        projectLastActive:
+          telemetry.projectLastActive && typeof telemetry.projectLastActive === 'object'
+            ? telemetry.projectLastActive
+            : null,
         accent,
         bubbleColor,
         hostBlendPct,

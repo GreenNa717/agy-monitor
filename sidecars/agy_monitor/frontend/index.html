@@ -1246,7 +1246,7 @@
           <div class="boost-toolbar">
             <div class="boost-toolbar-left">
               <span class="boost-toolbar-title">增强</span>
-              <span class="other-status-pill is-muted" id="boostCountBadge">0/7</span>
+              <span class="other-status-pill is-muted" id="boostCountBadge">0/8</span>
             </div>
             <div class="boost-toolbar-actions">
               <button class="theme-pill-btn is-primary" id="boostEnableAllBtn" type="button">全部启用</button>
@@ -1431,6 +1431,32 @@
                     data-boost-toggle="dangerGuard"
                     aria-checked="false"
                     aria-label="启用防误删护栏"
+                  />
+                  <span class="other-switch-slider" aria-hidden="true"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="boost-row" role="listitem" data-boost-row="sessionHandoff">
+              <div class="boost-row-text">
+                <span class="boost-row-title">跨窗接力</span>
+                <span class="boost-row-desc">发言带会话 ID 自动拉清洗摘要，换窗不断记忆</span>
+              </div>
+              <div class="boost-row-controls">
+                <button
+                  class="boost-info-btn"
+                  type="button"
+                  data-boost-info="sessionHandoff"
+                  aria-label="查看「跨窗接力」介绍"
+                  title="移入预览，点击查看自动接力状态与介绍"
+                >?</button>
+                <label class="other-switch">
+                  <input
+                    type="checkbox"
+                    id="boostToggleSessionHandoff"
+                    data-boost-toggle="sessionHandoff"
+                    aria-checked="false"
+                    aria-label="启用跨窗接力"
                   />
                   <span class="other-switch-slider" aria-hidden="true"></span>
                 </label>

@@ -260,33 +260,53 @@ export async function syncBoostRules(paths, boost) {
   };
 }
 
-const DANGER_GUARD_HOOK_KEY = 'agy-danger-guard';
-const DANGER_GUARD_HOOK_TEMPLATE = Object.freeze({
-  enabled: false,
-  PreToolUse: [
-    {
-      matcher: 'run_command',
-      hooks: [
+const MANAGED_BOOST_HOOKS = Object.freeze([
+  Object.freeze({
+    hookKey: 'agy-danger-guard',
+    boostKey: 'dangerGuard',
+    template: Object.freeze({
+      enabled: false,
+      PreToolUse: [
+        {
+          matcher: 'run_command',
+          hooks: [
+            {
+              type: 'command',
+              command: 'node ./hooks/danger_guard_hook.mjs',
+              timeout: 5,
+            },
+          ],
+        },
+      ],
+    }),
+  }),
+  Object.freeze({
+    hookKey: 'agy-session-handoff',
+    boostKey: 'sessionHandoff',
+    template: Object.freeze({
+      enabled: false,
+      PreInvocation: [
         {
           type: 'command',
-          command: 'node ./hooks/danger_guard_hook.mjs',
+          command: 'node ./hooks/session_handoff_hook.mjs',
           timeout: 5,
         },
       ],
-    },
-  ],
-});
+    }),
+  }),
+]);
 
 /**
- * Synchronize the `agy-danger-guard` PreToolUse hook enabled state inside `hooks.json`
- * while preserving all other hook entries untouched.
+ * Synchronize managed Boost lifecycle hooks (`agy-danger-guard`, `agy-session-handoff`)
+ * inside `hooks.json` while preserving all other hook entries untouched.
  */
 export async function syncBoostHooks(paths, boost) {
   const hooksFile = paths?.hooksFile;
   if (!hooksFile) {
     return { ok: false, enabled: false, reason: 'missing_hooks_path' };
   }
-  const wantEnabled = normalizeBoostConfig(boost).dangerGuard === true;
+  const normalized = normalizeBoostConfig(boost);
+  const anyWanted = MANAGED_BOOST_HOOKS.some((h) => normalized[h.boostKey] === true);
   let doc = {};
   let existed = false;
   try {
@@ -300,27 +320,30 @@ export async function syncBoostHooks(paths, boost) {
     existed = false;
   }
 
-  if (!existed && !wantEnabled) {
+  if (!existed && !anyWanted) {
     return { ok: true, enabled: false, hooksFile, skipped: true };
   }
 
-  const prevEntry = doc[DANGER_GUARD_HOOK_KEY];
-  const prevEnabled = Boolean(prevEntry && prevEntry.enabled !== false);
-  if (existed && prevEntry && prevEnabled === wantEnabled) {
-    return { ok: true, enabled: wantEnabled, hooksFile, unchanged: true };
+  const nextDoc = { ...doc };
+  let changed = false;
+  for (const spec of MANAGED_BOOST_HOOKS) {
+    const want = normalized[spec.boostKey] === true;
+    const prevEntry = doc[spec.hookKey];
+    const prevEnabled = Boolean(prevEntry && prevEntry.enabled !== false);
+    if (existed && prevEntry && prevEnabled === want) continue;
+    nextDoc[spec.hookKey] =
+      prevEntry && typeof prevEntry === 'object'
+        ? { ...prevEntry, enabled: want }
+        : { ...spec.template, enabled: want };
+    changed = true;
   }
 
-  const nextEntry =
-    prevEntry && typeof prevEntry === 'object'
-      ? { ...prevEntry, enabled: wantEnabled }
-      : { ...DANGER_GUARD_HOOK_TEMPLATE, enabled: wantEnabled };
+  if (!changed) {
+    return { ok: true, enabled: anyWanted, hooksFile, unchanged: true };
+  }
 
-  const nextDoc = {
-    ...doc,
-    [DANGER_GUARD_HOOK_KEY]: nextEntry,
-  };
   await atomicWriteJson(hooksFile, nextDoc);
-  return { ok: true, enabled: wantEnabled, hooksFile };
+  return { ok: true, enabled: anyWanted, hooksFile };
 }
 
 function relativeLuminance(hex) {

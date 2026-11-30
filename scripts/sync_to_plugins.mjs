@@ -118,11 +118,14 @@ export function syncPluginToConfig({
       try {
         const srcDoc = JSON.parse(fs.readFileSync(fromPath, 'utf8'));
         const prevDoc = JSON.parse(fs.readFileSync(toPath, 'utf8'));
-        if (
-          srcDoc?.['agy-danger-guard'] &&
-          typeof prevDoc?.['agy-danger-guard']?.enabled === 'boolean'
-        ) {
-          srcDoc['agy-danger-guard'].enabled = prevDoc['agy-danger-guard'].enabled;
+        let preserved = false;
+        for (const hk of ['agy-danger-guard', 'agy-session-handoff']) {
+          if (srcDoc?.[hk] && typeof prevDoc?.[hk]?.enabled === 'boolean') {
+            srcDoc[hk].enabled = prevDoc[hk].enabled;
+            preserved = true;
+          }
+        }
+        if (preserved) {
           fs.writeFileSync(toPath, `${JSON.stringify(srcDoc, null, 2)}\n`, 'utf8');
           copied.push(rel);
           continue;

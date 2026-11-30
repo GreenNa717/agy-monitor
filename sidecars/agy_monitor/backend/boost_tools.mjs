@@ -7,6 +7,7 @@
  * 5. codeDiscipline  - Pure-rule engineering discipline (read-before-edit, evidence-backed, anti-overdefense)
  * 6. nativeFastIo    - Pure-rule native read/search batching for fewer turns & less review waiting
  * 7. dangerGuard     - Local PreToolUse destructive command & secret exfiltration guard
+ * 8. sessionHandoff  - Local cleaned conversation digest MCP + UUID mention PreInvocation auto-hint
  *
  * All features default to OFF (zero overhead until explicitly enabled by the user).
  */
@@ -26,6 +27,7 @@ export const BOOST_KEYS = Object.freeze([
   'codeDiscipline',
   'nativeFastIo',
   'dangerGuard',
+  'sessionHandoff',
 ]);
 
 export const DEFAULT_BOOST_CONFIG = Object.freeze({
@@ -36,6 +38,7 @@ export const DEFAULT_BOOST_CONFIG = Object.freeze({
   codeDiscipline: false,
   nativeFastIo: false,
   dangerGuard: false,
+  sessionHandoff: false,
 });
 
 export const COMPACT_MAX_BYTES = 8800;
@@ -97,6 +100,7 @@ export function normalizeBoostConfig(raw) {
     codeDiscipline: raw.codeDiscipline === true,
     nativeFastIo: raw.nativeFastIo === true,
     dangerGuard: raw.dangerGuard === true,
+    sessionHandoff: raw.sessionHandoff === true,
   };
 }
 
@@ -107,7 +111,7 @@ export function hasAnyBoostEnabled(boost) {
 
 export function hasAnyBoostRuleEnabled(boost) {
   const b = normalizeBoostConfig(boost);
-  return b.batchOps || b.ttftBoost || b.auditSaver || b.codeDiscipline || b.nativeFastIo;
+  return b.batchOps || b.ttftBoost || b.auditSaver || b.codeDiscipline || b.nativeFastIo || b.sessionHandoff;
 }
 
 /**
@@ -733,6 +737,11 @@ export function buildBoostRulesBlock(rawBoost) {
   if (boost.nativeFastIo) {
     lines.push(
       '- **原生少回合提速**：尽量在同一回合并行发起互不依赖的只读查询与文件读取，避免拆成多轮往返；中等文件直接一次读够目标区间，少反复小段试探；同一文件邻近修改合并处理，结论直给重点不铺垫废话。',
+    );
+  }
+  if (boost.sessionHandoff) {
+    lines.push(
+      '- **跨窗接力**：用户提及历史会话 ID/交接旧进度或需检索过往对话结论时，优先调用 `boost_read_session({ target / query })` 直接拉取清洗后的摘要与近期增量（自动去思考与废分支），避免手动翻原始 transcript 大日志。',
     );
   }
   lines.push(BOOST_RULES_END);

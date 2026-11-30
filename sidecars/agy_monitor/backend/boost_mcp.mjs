@@ -19,6 +19,7 @@ import {
   runChecks,
   runOptimizeAndReadImages,
 } from './boost_tools.mjs';
+import { runReadSessionTool } from './session_handoff.mjs';
 
 const ERR_METHOD_NOT_FOUND = -32601;
 const ERR_INVALID_PARAMS = -32602;
@@ -188,6 +189,68 @@ const TOOL_SPECS = [
         lsLogPath: ctx?.paths?.lsLogPath,
         pluginsRoot,
       });
+    },
+  },
+  {
+    feature: 'sessionHandoff',
+    definition: {
+      name: 'boost_read_session',
+      description:
+        'Read a cleaned, low-token handoff digest (full-history user-request timeline + latest CHECKPOINT + post-compaction dialogue, stripping thinking, rewound branches & verbose file bodies) of any local Antigravity conversation by UUID/prefix/title, search across local conversations, or list recent sessions.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          target: {
+            type: 'string',
+            description: 'Conversation UUID, conversation://<uuid>, unique ID prefix, or title keyword. Omit (with no query) to list recent local sessions.',
+          },
+          query: {
+            type: 'string',
+            description: 'Optional full-text search query (in target session or across recent local sessions).',
+          },
+          mode: {
+            type: 'string',
+            enum: ['compact', 'qa'],
+            description: 'compact (default): full-history timeline + latest CHECKPOINT + key tool/dialogue digest; qa: ultra-compact User + final Assistant replies only.',
+          },
+          maxToolChars: {
+            type: 'integer',
+            description: 'Max chars per tool argument/result before head-tail folding (default 450, >=1000 also includes read_file bodies, 0 = unlimited).',
+          },
+          maxChars: {
+            type: 'integer',
+            description: 'Total output character budget cap (default 15000 to stay inline without disk spill, max 120000).',
+          },
+          preTurns: {
+            type: 'integer',
+            description: 'For compacted sessions, also include last N user turns before the last CHECKPOINT (default 0).',
+          },
+          full: {
+            type: 'boolean',
+            description: 'Ignore CHECKPOINTs and output the entire cleaned session (default false).',
+          },
+          scope: {
+            type: 'string',
+            enum: ['all', 'qa', 'summary', 'tools'],
+            description: 'Search scope when query is set (default all, excluding thinking).',
+          },
+          sinceCheckpoint: {
+            type: 'boolean',
+            description: 'When searching compacted sessions, only search from the latest CHECKPOINT onwards.',
+          },
+          regex: {
+            type: 'boolean',
+            description: 'Treat query as regular expression.',
+          },
+          limit: {
+            type: 'integer',
+            description: 'Max sessions to list or search (default 15, max 40).',
+          },
+        },
+      },
+    },
+    async handler(args, _boost, ctx) {
+      return runReadSessionTool(args, ctx);
     },
   },
 ];

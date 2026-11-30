@@ -69,6 +69,17 @@ export const BOOST_ITEMS = Object.freeze([
       "纯本地 PreToolUse 钩子，零 Token 消耗、零云端延迟：执行命令前毫秒级拦截 rm -rf 误删、git reset --hard、强推分支及敏感密钥外传等不可逆操作。",
     runtimeMode: "dangerGuard",
   }),
+  Object.freeze({
+    key: "sessionHandoff",
+    title: "跨窗接力",
+    shortDesc: "发言带会话 ID 自动拉清洗摘要，换窗不断记忆",
+    intro:
+      "启用后提供 boost_read_session 工具与本地识别钩子：新对话发言提到历史会话 ID 时自动提醒 AI 拉取去思考、去废分支后的精华摘要，换新窗秒接盘不卡顿。",
+    imageAssetId: "handoff-benchmark",
+    imageAlt: "跨窗接力三方实测对比：单次接力额度省 81.1%（5.3 倍）、上下文轻 5.5 倍、耗时减半且 12 天全史覆盖 ~90%",
+    imageCaption: "实测对比（56.4MB / 391 轮主会话）：耗时减半、接力额度省 81.1%（5.3×）、上下文轻 5.5×，点击可放大",
+    runtimeMode: "sessionHandoff",
+  }),
 ]);
 
 const BOOST_ITEM_BY_KEY = new Map(BOOST_ITEMS.map((item) => [item.key, item]));
@@ -352,6 +363,35 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
             : "尚未启用；开启后在每次 run_command 前毫秒级本机校验，零 Token 消耗。";
         }
       }
+      return;
+    }
+
+    if (mode === "sessionHandoff") {
+      if (runtimeTitleEl) runtimeTitleEl.textContent = "跨窗接力识别状态";
+      const on = Boolean(data.enabled);
+      const hookReady = Boolean(data.hookEnabledInFile);
+      const hintCount = Number(data.hintCount || 0);
+      const latest = Array.isArray(data.recent) && data.recent[0] ? data.recent[0] : null;
+      if (runtimeBadgeEl) {
+        runtimeBadgeEl.textContent = !on ? "已关闭" : hookReady ? "识别生效中" : "已开启";
+        runtimeBadgeEl.className = `other-status-pill ${on ? "is-on" : "is-muted"}`;
+      }
+      if (runtimeLabel1El) runtimeLabel1El.textContent = "自动提醒拉取";
+      if (runtimeVal1El) runtimeVal1El.textContent = `${hintCount} 次`;
+      if (runtimeLabel2El) runtimeLabel2El.textContent = "最近接力会话";
+      if (runtimeVal2El) {
+        const lastId = latest?.mentionedIds?.[0] ? String(latest.mentionedIds[0]).slice(0, 8) : "--";
+        runtimeVal2El.textContent = lastId;
+      }
+      if (runtimeSummaryEl) {
+        if (latest?.mentionedIds?.length) {
+          runtimeSummaryEl.textContent = `最近识别到历史会话 ${latest.mentionedIds.map((x) => String(x).slice(0, 8)).join("、")}，已提示 AI 优先拉取清洗摘要。`;
+        } else {
+          runtimeSummaryEl.textContent = on
+            ? "待命中；在任意新对话中贴入本机历史会话 ID（可在通用页一键复制），即自动引导 AI 拉取精华摘要。"
+            : "尚未启用；开启后暴露 boost_read_session 工具并在发言含本机会话 ID 时自动提醒调用。";
+        }
+      }
     }
   }
 
@@ -362,7 +402,9 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
         ? "/api/boost/quota-resume-status"
         : mode === "dangerGuard"
           ? "/api/boost/danger-guard-status"
-          : "";
+          : mode === "sessionHandoff"
+            ? "/api/boost/session-handoff-status"
+            : "";
     if (!endpoint) return;
     const seq = ++runtimeReqSeq;
     if (runtimeRefreshBtn) runtimeRefreshBtn.disabled = true;

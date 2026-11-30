@@ -153,6 +153,7 @@ export async function querySessionsHub(summariesDbPath, storage, telemetryMeta =
     })),
     allSelectable: [],
     subStatusById: {},
+    projectLastActive: {},
   });
 
   const db = openSummariesReadOnly(summariesDbPath);
@@ -312,6 +313,58 @@ export async function querySessionsHub(summariesDbPath, storage, telemetryMeta =
         modifiedMs,
       }));
 
+    // Aggregate latest activity timestamp per workspace label across all top-level conversations
+    // (prefer unarchived conversations so archived chats don't mask a project's true idle age;
+    // fall back to all conversations if every conversation in that project is archived).
+    const projectLastActive = {};
+    try {
+      const archivedIds = new Set();
+      try {
+        const archRows = db
+          .prepare(
+            `SELECT conversation_id FROM conversations_fts
+             WHERE archived = 1
+             GROUP BY conversation_id`
+          )
+          .all();
+        for (const ar of archRows) {
+          if (ar?.conversation_id) archivedIds.add(String(ar.conversation_id));
+        }
+      } catch {
+        // Minimal test schemas may not include conversations_fts
+      }
+
+      const projRows = db
+        .prepare(
+          `SELECT conversation_id, workspace_uris, last_modified_time
+           FROM conversation_summaries
+           WHERE COALESCE(parent_conversation_id, '') = ''
+             AND COALESCE(killed, 0) = 0
+             AND COALESCE(workspace_uris, '') != ''
+           ORDER BY last_modified_time DESC
+           LIMIT 1000`
+        )
+        .all();
+
+      const unarchMax = new Map();
+      const allMax = new Map();
+      for (const pr of projRows) {
+        const wsLabel = extractWorkspaceLabel(pr.workspace_uris);
+        if (!wsLabel) continue;
+        const ts = parseTimestampMs(pr.last_modified_time);
+        if (ts <= 0) continue;
+        if (ts > (allMax.get(wsLabel) || 0)) allMax.set(wsLabel, ts);
+        if (!archivedIds.has(String(pr.conversation_id || '')) && ts > (unarchMax.get(wsLabel) || 0)) {
+          unarchMax.set(wsLabel, ts);
+        }
+      }
+      for (const [wsLabel, fallbackTs] of allMax.entries()) {
+        projectLastActive[wsLabel] = unarchMax.get(wsLabel) || fallbackTs;
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+
     return {
       active,
       waiting,
@@ -320,6 +373,7 @@ export async function querySessionsHub(summariesDbPath, storage, telemetryMeta =
       favorites,
       allSelectable,
       subStatusById,
+      projectLastActive,
     };
   } catch {
     return fallbackResult();

@@ -1306,3 +1306,68 @@ test('hud_injector: layer engine & native HUD guard against IME composition and 
   assert.equal((winListeners.get('compositionend') || new Set()).size, 0);
   assert.equal((winListeners.get('blur') || new Set()).size, 0);
 });
+
+test('sidebar project last-active age badge: aggregates unarchived workspace timestamps and shifts cleanly left of ⋮ on hover', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { querySessionsHub } = await import('../sidecars/agy_monitor/backend/sessions.mjs');
+
+  // 1. Backend aggregation prefers unarchived timestamps and falls back if all chats are archived
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-proj-ago-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const dbPath = path.join(tmpDir, 'conversation_summaries.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT "",
+      preview TEXT NOT NULL DEFAULT "",
+      step_count INTEGER NOT NULL DEFAULT 1,
+      last_modified_time TEXT NOT NULL,
+      workspace_uris TEXT NOT NULL DEFAULT "",
+      status TEXT NOT NULL DEFAULT "",
+      parent_conversation_id TEXT NOT NULL DEFAULT "",
+      nesting_depth INTEGER NOT NULL DEFAULT 0,
+      not_fully_idle INTEGER NOT NULL DEFAULT 0,
+      killed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE conversations_fts (
+      conversation_id TEXT,
+      archived INTEGER DEFAULT 0
+    );
+  `);
+  const nowMs = Date.parse('2026-11-30T12:00:00Z');
+  const ins = db.prepare(
+    `INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris, parent_conversation_id, killed)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  const insFts = db.prepare(`INSERT INTO conversations_fts (conversation_id, archived) VALUES (?, ?)`);
+
+  // Project A: newer chat is archived (1h ago), older unarchived chat is 10d ago -> must pick 10d ago!
+  ins.run('c-a-arch', 'Archived New', new Date(nowMs - 3600_000).toISOString(), '["file:///d%3A/work/AlphaProj"]', '', 0);
+  insFts.run('c-a-arch', 1);
+  ins.run('c-a-live', 'Active Old', new Date(nowMs - 10 * 86400_000).toISOString(), '["file:///d%3A/work/AlphaProj"]', '', 0);
+  insFts.run('c-a-live', 0);
+  // Subagent row (must be ignored)
+  ins.run('c-a-sub', 'Subagent', new Date(nowMs - 60_000).toISOString(), '["file:///d%3A/work/AlphaProj"]', 'c-a-live', 0);
+
+  // Project B: all chats archived -> falls back to newest archived timestamp (35d ago)
+  ins.run('c-b-arch', 'Old Archived', new Date(nowMs - 35 * 86400_000).toISOString(), '["file:///d%3A/%E4%BF%AE%E6%94%B9%E7%89%88"]', '', 0);
+  insFts.run('c-b-arch', 1);
+  db.close();
+
+  const hub = await querySessionsHub(dbPath, null, { nowMs });
+  assert.equal(hub.projectLastActive.AlphaProj, nowMs - 10 * 86400_000);
+  assert.equal(hub.projectLastActive['修改版'], nowMs - 35 * 86400_000);
+
+  // 2. Renderer script syntax & CSS contract for project header badge + hover shift left of ⋮
+  const rendererSrc = buildNativeHudRendererScript();
+  assert.doesNotThrow(() => new Function(rendererSrc), 'renderer script must remain syntactically valid');
+  assert.match(rendererSrc, /\[data-testid="project-header-container"\]\[data-agy-has-project-ago="1"\] > \.agy-project-last-ago/);
+  assert.match(rendererSrc, /right:\s*10px\s*!important/);
+  assert.match(rendererSrc, /right:\s*60px\s*!important/);
+  assert.match(rendererSrc, /padding-right:\s*96px\s*!important/);
+  assert.match(rendererSrc, /data-age-tier="stale"/);
+  assert.match(rendererSrc, /data-age-tier="dormant"/);
+  assert.match(rendererSrc, /cleanupProjectAgoBadges/);
+  assert.match(buildMainHookScript(), /projectLastActive:/, 'main hook must forward projectLastActive into HUD payload');
+});

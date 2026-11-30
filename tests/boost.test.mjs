@@ -37,6 +37,12 @@ import {
   evaluateDangerCommand,
   evaluateDangerGuardHook,
 } from '../hooks/danger_guard_hook.mjs';
+import { evaluateSessionHandoffHook } from '../hooks/session_handoff_hook.mjs';
+import {
+  buildSessionDigest,
+  findMentionedLocalSessions,
+  searchLocalSessions,
+} from '../sidecars/agy_monitor/backend/session_handoff.mjs';
 import { createBoostMcpDispatcher } from '../sidecars/agy_monitor/backend/boost_mcp.mjs';
 import { BOOST_ITEMS, createBoostHub } from '../sidecars/agy_monitor/frontend/components/boost_hub.js';
 
@@ -45,6 +51,7 @@ const ROOT = path.resolve(__dirname, '..');
 const FRONTEND_DIR = path.join(ROOT, 'sidecars', 'agy_monitor', 'frontend');
 const BOOST_MCP_PATH = path.join(ROOT, 'sidecars', 'agy_monitor', 'backend', 'boost_mcp.mjs');
 const DANGER_GUARD_HOOK_PATH = path.join(ROOT, 'hooks', 'danger_guard_hook.mjs');
+const SESSION_HANDOFF_HOOK_PATH = path.join(ROOT, 'hooks', 'session_handoff_hook.mjs');
 
 function makeTempPaths(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-boost-test-'));
@@ -76,6 +83,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
     codeDiscipline: false,
     nativeFastIo: false,
     dangerGuard: false,
+    sessionHandoff: false,
   });
 
   // Legacy removed flags are cleanly stripped during normalization
@@ -89,6 +97,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
       codeDiscipline: false,
       nativeFastIo: false,
       dangerGuard: false,
+      sessionHandoff: false,
     },
   );
 
@@ -119,6 +128,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
     codeDiscipline: false,
     nativeFastIo: false,
     dangerGuard: false,
+    sessionHandoff: false,
   });
   let rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
   assert.match(rulesText, /My Existing Rule/);
@@ -127,10 +137,11 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.doesNotMatch(rulesText, /boost_compact_run/);
   assert.doesNotMatch(rulesText, /boost_read_image/);
   assert.doesNotMatch(rulesText, /boost_audit_status/);
+  assert.doesNotMatch(rulesText, /boost_read_session/);
   assert.doesNotMatch(rulesText, /工程纪律/);
   assert.doesNotMatch(rulesText, /原生少回合提速/);
 
-  // Bulk enable all -> syncs rules + enables agy-danger-guard hook while keeping mastery hook intact
+  // Bulk enable all -> syncs rules + enables both managed hooks while keeping mastery hook intact
   const allOn = await routes.get('POST /api/preferences/boost')({ all: true });
   assert.equal(allOn.ok, true);
   assert.equal(allOn.hooksSynced, true);
@@ -142,6 +153,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
     codeDiscipline: true,
     nativeFastIo: true,
     dangerGuard: true,
+    sessionHandoff: true,
   });
   rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
   assert.match(rulesText, /boost_batch_search/);
@@ -149,13 +161,15 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.doesNotMatch(rulesText, /boost_compact_run/);
   assert.match(rulesText, /boost_read_image/);
   assert.match(rulesText, /boost_audit_status/);
+  assert.match(rulesText, /boost_read_session/);
   assert.match(rulesText, /工程纪律/);
   assert.match(rulesText, /原生少回合提速/);
   let hooksJson = JSON.parse(fs.readFileSync(paths.hooksFile, 'utf8'));
   assert.equal(hooksJson['agy-danger-guard'].enabled, true);
+  assert.equal(hooksJson['agy-session-handoff'].enabled, true);
   assert.ok(hooksJson['agy-mastery-self-summary']);
 
-  // Bulk disable all -> cleanly strips managed block and disables danger-guard hook while preserving existing rule
+  // Bulk disable all -> cleanly strips managed block and disables both managed hooks while preserving existing rule
   const allOff = await routes.get('POST /api/preferences/boost')({ all: false });
   assert.equal(allOff.ok, true);
   assert.deepEqual(allOff.boost, {
@@ -166,6 +180,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
     codeDiscipline: false,
     nativeFastIo: false,
     dangerGuard: false,
+    sessionHandoff: false,
   });
   rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
   assert.match(rulesText, /My Existing Rule/);
@@ -173,6 +188,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.equal(rulesText.includes(BOOST_RULES_END), false);
   hooksJson = JSON.parse(fs.readFileSync(paths.hooksFile, 'utf8'));
   assert.equal(hooksJson['agy-danger-guard'].enabled, false);
+  assert.equal(hooksJson['agy-session-handoff'].enabled, false);
   assert.ok(hooksJson['agy-mastery-self-summary']);
 
   // Built-in boost illustration allowlist endpoint
@@ -183,6 +199,14 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.equal(benchRes.body[0], 0xff);
   assert.equal(benchRes.body[1], 0xd8);
   assert.equal(benchRes.body[2], 0xff);
+
+  const handoffBenchRes = await routes.get('GET /api/asset')({ kind: 'boost', id: 'handoff-benchmark' });
+  assert.equal(handoffBenchRes.status, 200);
+  assert.equal(handoffBenchRes.contentType, 'image/jpeg');
+  assert.ok(Buffer.isBuffer(handoffBenchRes.body));
+  assert.equal(handoffBenchRes.body[0], 0xff);
+  assert.equal(handoffBenchRes.body[1], 0xd8);
+  assert.equal(handoffBenchRes.body[2], 0xff);
 
   const missingBench = await routes.get('GET /api/asset')({ kind: 'boost', id: '../logo.svg' });
   assert.equal(missingBench.status, 404);
@@ -311,17 +335,25 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
   );
 
   // Enable only auditSaver -> exposes boost_audit_status
-  flags = { batchOps: false, ttftBoost: false, auditSaver: true };
+  flags = { batchOps: false, ttftBoost: false, auditSaver: true, sessionHandoff: false };
   list = await dispatch({ jsonrpc: '2.0', id: 32, method: 'tools/list' });
   assert.deepEqual(
     list.result.tools.map((x) => x.name),
     ['boost_audit_status'],
   );
 
-  // Enable all 3 -> exposes all 5 active tools
-  flags = { batchOps: true, ttftBoost: true, auditSaver: true };
+  // Enable only sessionHandoff -> exposes boost_read_session
+  flags = { batchOps: false, ttftBoost: false, auditSaver: false, sessionHandoff: true };
+  list = await dispatch({ jsonrpc: '2.0', id: 33, method: 'tools/list' });
+  assert.deepEqual(
+    list.result.tools.map((x) => x.name),
+    ['boost_read_session'],
+  );
+
+  // Enable all MCP-backed features -> exposes all 6 active tools
+  flags = { batchOps: true, ttftBoost: true, auditSaver: true, sessionHandoff: true };
   list = await dispatch({ jsonrpc: '2.0', id: 4, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 5);
+  assert.equal(list.result.tools.length, 6);
 
   // Real stdio subprocess initialize + tools/list
   const stdout = await new Promise((resolve, reject) => {
@@ -413,7 +445,7 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
 test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover preview -> click fullscreen modal', async () => {
   // 1. Copy constraints & HTML/bundle integrity
   assert.equal(BOOST_ITEMS.length, BOOST_KEYS.length);
-  assert.equal(BOOST_ITEMS.length, 7);
+  assert.equal(BOOST_ITEMS.length, 8);
   for (const item of BOOST_ITEMS) {
     const rowLen = item.title.length + item.shortDesc.length;
     assert.ok(rowLen <= 30, `row "${item.title}${item.shortDesc}" exceeds 30 chars (${rowLen})`);
@@ -552,6 +584,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     let auditFetchCount = 0;
     let quotaResumeFetchCount = 0;
     let dangerGuardFetchCount = 0;
+    let sessionHandoffFetchCount = 0;
     let currentBoost = Object.fromEntries(BOOST_KEYS.map((k) => [k, false]));
     const apiFetch = async (url, opts = {}) => {
       if (url === '/api/boost/audit-status') {
@@ -602,6 +635,20 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
           }),
         };
       }
+      if (url === '/api/boost/session-handoff-status') {
+        sessionHandoffFetchCount += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            enabled: currentBoost.sessionHandoff,
+            hookEnabledInFile: currentBoost.sessionHandoff,
+            hintCount: 4,
+            recent: [{ mentionedIds: ['9c0b372b-78df-4690-945c-b4d55735abcf'] }],
+          }),
+        };
+      }
       const body = JSON.parse(opts.body);
       sent.push(body);
       if (typeof body.all === 'boolean') {
@@ -615,7 +662,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     const hub = createBoostHub({ apiFetch });
 
     // Initial state: all OFF
-    assert.equal(elements.get('boostCountBadge').textContent, '0/7');
+    assert.equal(elements.get('boostCountBadge').textContent, '0/8');
     assert.equal(elements.get('boostDisableAllBtn').disabled, true);
     assert.equal(elements.get('boostEnableAllBtn').disabled, false);
 
@@ -698,17 +745,29 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     assert.match(elements.get('boostRuntimeSummary').textContent, /拦截根目录删除/);
     for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape' });
 
+    // sessionHandoff modal displays benchmark image and live recall hint stats
+    infoBtns[7].dispatch('click');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(elements.get('boostDetailMedia').hidden, false);
+    assert.match(elements.get('boostDetailImg').src, /\/api\/asset\?kind=boost&id=handoff-benchmark$/);
+    assert.equal(elements.get('boostDetailRuntime').hidden, false);
+    assert.equal(sessionHandoffFetchCount, 1);
+    assert.equal(elements.get('boostRuntimeVal1').textContent, '4 次');
+    assert.equal(elements.get('boostRuntimeVal2').textContent, '9c0b372b');
+    assert.match(elements.get('boostRuntimeSummary').textContent, /9c0b372b/);
+    for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape' });
+
     // Bulk Enable All & Disable All
     elements.get('boostEnableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: true });
-    assert.equal(elements.get('boostCountBadge').textContent, '7/7');
+    assert.equal(elements.get('boostCountBadge').textContent, '8/8');
     assert.equal(toggles.every((t) => t.checked === true), true);
 
     elements.get('boostDisableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: false });
-    assert.equal(elements.get('boostCountBadge').textContent, '0/7');
+    assert.equal(elements.get('boostCountBadge').textContent, '0/8');
     assert.equal(toggles.every((t) => t.checked === false), true);
 
     hub.destroy();
@@ -1173,4 +1232,246 @@ test('quotaAutoResume: detects QUOTA_EXHAUSTED, sleeps until reset, resumes stri
   assert.equal(watcher.getStatus().pendingCount, 0);
   assert.equal(watcher.getStatus().supersededTotal, 1);
   assert.equal(sentMessages.length, 1, 'must NOT send wake-up after user manually resumed');
+});
+
+test('sessionHandoff: cleans CHECKPOINT + post-compaction dialogue, strips thinking/rewound/UI noise, searches, and PreInvocation hook auto-hints mentioned local UUIDs', async (t) => {
+  const { paths } = makeTempPaths(t);
+  const oldConvId = '11111111-2222-3333-4444-555555555555';
+  const curConvId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const fakeUuid = '99999999-8888-7777-6666-555555555555';
+
+  const logsDir = path.join(paths.appDataDir, 'brain', oldConvId, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+  fs.mkdirSync(paths.pluginDataDir, { recursive: true });
+
+  const fullCheckpointText = [
+    'This summary was generated at 2026-11-30T10:00:00+08:00.',
+    '# User Requests',
+    'The following were the most recent user requests:',
+    '1. Build payment webhook retry queue',
+    '  - [Attachment: image/png (C:/Users/Lenovo/.gemini/antigravity/brain/conv/.user_uploaded/media_12345.png)]',
+    '<summary>',
+    'RESUMING MY OWN TASK IN PROGRESS',
+    'Implemented exponential backoff in webhook_worker.mjs and passed 12 unit tests.',
+    '</summary>',
+    '# Artifacts',
+    '[ARTIFACT: media_12345]',
+    'Path: file:///C:/Users/Lenovo/.gemini/antigravity/brain/conv/.user_uploaded/media_12345.png',
+    '[ARTIFACT: design_doc]',
+    'Path: file:///D:/work/design.md',
+  ].join('\n');
+
+  const compactLines = [
+    JSON.stringify({
+      step_index: 1,
+      type: 'USER_INPUT',
+      created_at: '2026-11-28T03:00:00Z',
+      content: '<USER_REQUEST>\n新增支付告警面板与多账号限流监控模块\n</USER_REQUEST>',
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'USER_INPUT',
+      created_at: '2026-11-28T03:05:00Z',
+      content: '<USER_REQUEST>\n好的\n</USER_REQUEST>',
+    }),
+    JSON.stringify({
+      step_index: 3,
+      type: 'USER_INPUT',
+      created_at: '2026-11-29T05:00:00Z',
+      content: '<USER_REQUEST>\n实现高并发回调幂等校验与失败死信队列\n</USER_REQUEST>',
+    }),
+    // Rewound dead branch (step_index 4 will be overwritten by later step_index 4)
+    JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', content: 'DEAD_BRANCH_NEVER_SHOW', thinking: 'DEAD_THINKING' }),
+    JSON.stringify({
+      step_index: 4,
+      type: 'CHECKPOINT',
+      content: 'TRUNCATED_CHECKPOINT_PREVIEW...',
+      truncated_fields: ['content'],
+    }),
+    JSON.stringify({ step_index: 5, type: 'USER_INPUT', content: '<USER_REQUEST>\nCheck webhook retry metrics\n</USER_REQUEST>' }),
+    JSON.stringify({
+      step_index: 6,
+      type: 'PLANNER_RESPONSE',
+      content: '[AGY_PROGRESS|50%|正在跑单测验证]\n\nRunning verification command now.',
+      thinking: 'SECRET_BULKY_THINKING_SHOULD_BE_DROPPED '.repeat(30),
+      tool_calls: [
+        { name: 'update_focus', args: { focus: 'UI noise' } },
+        { name: 'read_file', args: { Path: 'd:/work/queue_config.mjs' } },
+        { name: 'run_command', args: { CommandLine: 'npm test', WaitMsBeforeAsync: 5000 } },
+      ],
+    }),
+    JSON.stringify({ step_index: 7, type: 'GENERIC', content: 'Created At: 2026-11-30\nCompleted At: 2026-11-30\nOK' }),
+    JSON.stringify({
+      step_index: 8,
+      type: 'GENERIC',
+      content: 'Created At: 2026-11-30\nCompleted At: 2026-11-30\nShowing lines 1-50 of 50\nVERBOSE_SOURCE_BODY_SHOULD_OMIT',
+    }),
+    JSON.stringify({ step_index: 9, type: 'GENERIC', content: 'Created At: 2026-11-30\nCompleted At: 2026-11-30\nAll 12 webhook tests passed!' }),
+    JSON.stringify({ step_index: 10, type: 'PLANNER_RESPONSE', content: 'Webhook retry queue verified and ready to deploy.' }),
+  ];
+  const fullLines = compactLines.map((line, idx) =>
+    idx === 4
+      ? JSON.stringify({ step_index: 4, type: 'CHECKPOINT', content: fullCheckpointText })
+      : line,
+  );
+  fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), `${compactLines.join('\n')}\n`, 'utf8');
+  fs.writeFileSync(path.join(logsDir, 'transcript_full.jsonl'), `${fullLines.join('\n')}\n`, 'utf8');
+
+  // 1. UUID mention filter keeps ONLY genuine local transcripts and excludes self/random UUIDs
+  assert.deepEqual(
+    findMentionedLocalSessions(
+      `Compare ${oldConvId} with error trace ${fakeUuid} inside conversation://${curConvId}`,
+      paths.appDataDir,
+      { excludeConvId: curConvId },
+    ),
+    [oldConvId],
+  );
+
+  // 2. Digest cleaning: full-history outline + hydrated CHECKPOINT + noise stripping (media, progress tags, read_file body)
+  const digest = await buildSessionDigest({
+    appDataDir: paths.appDataDir,
+    target: oldConvId.slice(0, 8),
+    mode: 'compact',
+  });
+  assert.equal(digest.ok, true);
+  assert.equal(digest.rewoundSteps, 1);
+  assert.ok(digest.historyOutlineChars > 0, 'pre-checkpoint multi-day requests should produce history outline');
+  assert.match(digest.text, /## 全史需求脉络（压缩前）/);
+  assert.match(digest.text, /新增支付告警面板与多账号限流监控模块/);
+  assert.match(digest.text, /实现高并发回调幂等校验与失败死信队列/);
+  assert.equal(digest.text.includes('；好的'), false, 'low-signal ack turns should be filtered from history outline');
+  assert.match(digest.text, /\[附件: image\/png\]/, 'verbose attachment path should be compacted');
+  assert.match(digest.text, /design_doc/, 'meaningful markdown artifact should be kept');
+  assert.equal(digest.text.includes('media_12345'), false, 'uploaded temporary media artifact should be filtered');
+  assert.equal(digest.text.includes('AGY_PROGRESS'), false, 'mastery progress tags should be stripped');
+  assert.equal(digest.text.includes('VERBOSE_SOURCE_BODY_SHOULD_OMIT'), false, 'normal read_file body should be omitted in compact mode');
+  assert.match(digest.text, /Implemented exponential backoff in webhook_worker\.mjs/);
+  assert.match(digest.text, /All 12 webhook tests passed!/);
+  assert.match(digest.text, /Webhook retry queue verified and ready to deploy/);
+  assert.equal(digest.text.includes('DEAD_BRANCH_NEVER_SHOW'), false);
+  assert.equal(digest.text.includes('SECRET_BULKY_THINKING_SHOULD_BE_DROPPED'), false);
+  assert.equal(digest.text.includes('update_focus'), false);
+
+  // 3. QA-only mode strips tool calls & tool outputs cleanly
+  const qaDigest = await buildSessionDigest({
+    appDataDir: paths.appDataDir,
+    target: oldConvId,
+    mode: 'qa',
+  });
+  assert.equal(qaDigest.ok, true);
+  assert.match(qaDigest.text, /Webhook retry queue verified and ready to deploy/);
+  assert.equal(qaDigest.text.includes('All 12 webhook tests passed!'), false);
+
+  // 4. Cross-session search matches clean dialogue & skips thinking/rewound branches
+  const searchOk = await searchLocalSessions({
+    appDataDir: paths.appDataDir,
+    query: 'webhook_worker',
+  });
+  assert.equal(searchOk.ok, true);
+  assert.equal(searchOk.totalHits, 1);
+
+  const searchDead = await searchLocalSessions({
+    appDataDir: paths.appDataDir,
+    query: 'DEAD_BRANCH_NEVER_SHOW',
+  });
+  assert.equal(searchDead.totalHits, 0);
+
+  // 5. MCP boost_read_session works for digest + list
+  const dispatch = createBoostMcpDispatcher({
+    corePaths: paths,
+    getBoostConfig: () => ({ sessionHandoff: true }),
+  });
+  const mcpDigest = await dispatch({
+    jsonrpc: '2.0',
+    id: 201,
+    method: 'tools/call',
+    params: { name: 'boost_read_session', arguments: { target: oldConvId } },
+  });
+  assert.equal(mcpDigest.result.isError, undefined);
+  assert.match(mcpDigest.result.content[0].text, /webhook_worker\.mjs/);
+
+  const mcpList = await dispatch({
+    jsonrpc: '2.0',
+    id: 202,
+    method: 'tools/call',
+    params: { name: 'boost_read_session', arguments: {} },
+  });
+  assert.match(mcpList.result.content[0].text, new RegExp(oldConvId));
+
+  // 6. PreInvocation hook: OFF -> {}; ON + fake UUID / self / /compact -> {}; ON + real UUID -> injects ONCE + logs status
+  assert.deepEqual(
+    evaluateSessionHandoffHook(
+      { conversationId: curConvId, lastUserInput: `接手 ${oldConvId} 继续做` },
+      { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir },
+    ),
+    {},
+  );
+
+  fs.writeFileSync(paths.userPrefsFile, JSON.stringify({ boost: { sessionHandoff: true } }), 'utf8');
+
+  assert.deepEqual(
+    evaluateSessionHandoffHook(
+      { conversationId: curConvId, lastUserInput: `trace id ${fakeUuid} failed` },
+      { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir },
+    ),
+    {},
+  );
+  assert.deepEqual(
+    evaluateSessionHandoffHook(
+      { conversationId: curConvId, lastUserInput: `/compact ${oldConvId}` },
+      { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir },
+    ),
+    {},
+  );
+
+  const firstHint = evaluateSessionHandoffHook(
+    { conversationId: curConvId, lastUserInput: `参考 ${oldConvId} 继续开发` },
+    { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir, nowMs: 1_700_000_000_000 },
+  );
+  assert.equal(firstHint.injectSteps?.length, 1);
+  assert.match(firstHint.injectSteps[0].systemMessage.systemMessage, /boost_read_session/);
+  assert.match(firstHint.injectSteps[0].systemMessage.systemMessage, new RegExp(oldConvId));
+
+  // Second invocation of the exact same user turn deduplicates to `{}`
+  const dupHint = evaluateSessionHandoffHook(
+    { conversationId: curConvId, lastUserInput: `参考 ${oldConvId} 继续开发` },
+    { pluginDataDir: paths.pluginDataDir, appDataDir: paths.appDataDir, nowMs: 1_700_000_005_000 },
+  );
+  assert.deepEqual(dupHint, {});
+
+  // HTTP status route reports recorded hint count
+  const store = createStorage(paths);
+  const routes = createMonitorHandlers({ paths, storage: store });
+  const handoffStatus = await routes.get('GET /api/boost/session-handoff-status')({});
+  assert.equal(handoffStatus.ok, true);
+  assert.equal(handoffStatus.enabled, true);
+  assert.equal(handoffStatus.hintCount, 1);
+  assert.deepEqual(handoffStatus.recent[0].mentionedIds, [oldConvId]);
+
+  // Real stdio subprocess execution of session_handoff_hook.mjs
+  const stdioOut = await new Promise((resolve, reject) => {
+    const child = execFile(
+      process.execPath,
+      [SESSION_HANDOFF_HOOK_PATH],
+      {
+        timeout: 8000,
+        env: {
+          ...process.env,
+          AGY_MONITOR_PLUGIN_DATA_DIR: paths.pluginDataDir,
+          AGY_MONITOR_APP_DATA_DIR: paths.appDataDir,
+        },
+      },
+      (err, out) => (err ? reject(err) : resolve(out)),
+    );
+    child.stdin.write(
+      JSON.stringify({
+        conversationId: curConvId,
+        lastUserInput: `打开 conversation://${oldConvId} 帮我接盘`,
+      }),
+    );
+    child.stdin.end();
+  });
+  const parsedStdio = JSON.parse(stdioOut.trim());
+  assert.equal(parsedStdio.injectSteps?.length, 1);
+  assert.match(parsedStdio.injectSteps[0].systemMessage.systemMessage, /boost_read_session/);
 });

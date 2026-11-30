@@ -22,5 +22,15 @@
         ]
       }
     ]
+  },
+  "agy-session-handoff": {
+    "enabled": false,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/session_handoff_hook.mjs",
+        "timeout": 5
+      }
+    ]
   }
 }

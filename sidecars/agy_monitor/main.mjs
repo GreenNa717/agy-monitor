@@ -29,6 +29,7 @@ import {
   readDangerGuardStatus,
 } from './backend/boost_tools.mjs';
 import { createQuotaAutoResumeWatcher } from './backend/quota_auto_resume.mjs';
+import { readSessionHandoffStatus } from './backend/session_handoff.mjs';
 import {
   inspectProxyRuntimeStatus,
   normalizeProxyBypass,
@@ -727,11 +728,13 @@ export function createHudTelemetryPublisher(
   let lastSessionsSnapshot = [];
   let lastActiveSessionCount = 0;
   let lastUnreadSessionCount = 0;
+  let lastProjectLastActive = {};
   const writePayload = (
     telemetry,
     {
       sessionsHudList = null,
       sessionProgress = null,
+      projectLastActive = null,
       forceEmpty = false,
       activeSessionCount = null,
       unreadSessionCount = null,
@@ -745,8 +748,18 @@ export function createHudTelemetryPublisher(
     if (Array.isArray(sessionProgress)) {
       lastSessionProgress = sessionProgress;
     }
+    if (projectLastActive && typeof projectLastActive === 'object' && !Array.isArray(projectLastActive)) {
+      lastProjectLastActive = projectLastActive;
+    }
     lastWrittenTelemetry = telemetry;
-    lastWrittenOpts = { sessionsHudList, sessionProgress: lastSessionProgress, forceEmpty, activeSessionCount, unreadSessionCount };
+    lastWrittenOpts = {
+      sessionsHudList,
+      sessionProgress: lastSessionProgress,
+      projectLastActive: lastProjectLastActive,
+      forceEmpty,
+      activeSessionCount,
+      unreadSessionCount,
+    };
     writeChain = writeChain.then(async () => {
       const pie = forceEmpty ? {} : (telemetry?.contextPie || {});
       const rt = forceEmpty ? {} : (telemetry?.runtimeTelemetry || {});
@@ -833,6 +846,7 @@ export function createHudTelemetryPublisher(
         quotaClaudeWeekly,
         quota: quotaDetail,
         sessionProgress: lastSessionProgress,
+        projectLastActive: lastProjectLastActive,
         cdpHudActive: false,
         sessions: lastSessionsSnapshot,
         updatedAtMs: Date.now(),
@@ -852,8 +866,12 @@ export function createHudTelemetryPublisher(
       const spSig = lastSessionProgress
         .map((s) => `${s.id}:${s.status}:${s.progress}:${s.content}`)
         .join(',');
+      const projSig = Object.keys(lastProjectLastActive)
+        .sort()
+        .map((k) => `${k}:${Math.floor((Number(lastProjectLastActive[k]) || 0) / 60_000)}`)
+        .join(',');
       const quotaSig = `${quotaQueryEnabled ? 1 : 0}:${quotaGemini5h ?? ''}:${q?.gemini5hResetMs ?? ''}:${quotaGeminiWeekly ?? ''}:${q?.geminiWeeklyResetMs ?? ''}:${quotaClaude5h ?? ''}:${q?.claude5hResetMs ?? ''}:${quotaClaudeWeekly ?? ''}:${q?.claudeWeeklyResetMs ?? ''}`;
-      const sig = `${activeConvId}|${percent}|${used}|${cap}|${tokPerSec ?? ''}|${latestInputTokens}|${latestOutputTokens}|${latestStepAtMs}|${cacheHitPct ?? ''}|${upstreamModelId}|${upstreamModelStatus}|${lastActiveSessionCount}|${lastUnreadSessionCount}|${quotaSig}|${liteMode ? 1 : 0}|${spSig}|${payload.cdpHudActive ? 1 : 0}|${sessionsSig}`;
+      const sig = `${activeConvId}|${percent}|${used}|${cap}|${tokPerSec ?? ''}|${latestInputTokens}|${latestOutputTokens}|${latestStepAtMs}|${cacheHitPct ?? ''}|${upstreamModelId}|${upstreamModelStatus}|${lastActiveSessionCount}|${lastUnreadSessionCount}|${quotaSig}|${liteMode ? 1 : 0}|${spSig}|${projSig}|${payload.cdpHudActive ? 1 : 0}|${sessionsSig}`;
       if (sig === lastSig) return;
 
       try {
@@ -965,6 +983,10 @@ export function createHudTelemetryPublisher(
 
       const activeSessionCount = Array.isArray(sessionsHub?.active) ? sessionsHub.active.length : 0;
       const unreadSessionCount = Array.isArray(sessionsHub?.unread) ? sessionsHub.unread.length : 0;
+      const projectLastActive =
+        sessionsHub?.projectLastActive && typeof sessionsHub.projectLastActive === 'object'
+          ? sessionsHub.projectLastActive
+          : null;
       const sessionProgress = await resolveSessionProgress(sessionsHub);
 
       const viewedInfo = await resolveViewedConvInfo(paths, sessionsHub);
@@ -972,7 +994,14 @@ export function createHudTelemetryPublisher(
       if (viewedConvId === '__new_conversation__') {
         await writePayload(
           { contextPie: { windowCap, totalUsed: 0 }, runtimeTelemetry: {} },
-          { sessionsHudList, sessionProgress, forceEmpty: true, activeSessionCount, unreadSessionCount },
+          {
+            sessionsHudList,
+            sessionProgress,
+            projectLastActive,
+            forceEmpty: true,
+            activeSessionCount,
+            unreadSessionCount,
+          },
         );
         return;
       }
@@ -986,7 +1015,13 @@ export function createHudTelemetryPublisher(
         scope: 'current',
         range: '30d',
       });
-      await writePayload(telemetry, { sessionsHudList, sessionProgress, activeSessionCount, unreadSessionCount });
+      await writePayload(telemetry, {
+        sessionsHudList,
+        sessionProgress,
+        projectLastActive,
+        activeSessionCount,
+        unreadSessionCount,
+      });
     } catch {
       // Non-fatal HUD publish failure
     } finally {
@@ -1282,6 +1317,7 @@ export function createMonitorHandlers({
     if (kind === 'boost') {
       const BOOST_ASSET_ALLOWLIST = {
         'ttft-benchmark': { file: 'boost_ttft_benchmark.jpg', mime: 'image/jpeg' },
+        'handoff-benchmark': { file: 'boost_handoff_benchmark.jpg', mime: 'image/jpeg' },
       };
       const spec = BOOST_ASSET_ALLOWLIST[id];
       if (!spec) {
@@ -1960,6 +1996,15 @@ export function createMonitorHandlers({
       eventsFile: resolvedPaths.dangerGuardEventsFile,
       hooksFile: resolvedPaths.hooksFile,
       enabled: Boolean(prefs?.boost?.dangerGuard),
+    });
+  });
+
+  register('GET', '/api/boost/session-handoff-status', async () => {
+    const prefs = await store.getPrefs();
+    return readSessionHandoffStatus({
+      eventsFile: resolvedPaths.sessionHandoffEventsFile,
+      hooksFile: resolvedPaths.hooksFile,
+      enabled: Boolean(prefs?.boost?.sessionHandoff),
     });
   });
 

@@ -143,6 +143,31 @@ function createCloseIcon() {
   ]);
 }
 
+function createCopyIdIcon() {
+  return makeSvg(11, [
+    {
+      tag: "rect",
+      attrs: {
+        x: "5.2",
+        y: "5.2",
+        width: "7.8",
+        height: "7.8",
+        rx: "1.4",
+        stroke: "currentColor",
+        "stroke-width": "1.25",
+      },
+    },
+    {
+      attrs: {
+        d: "M3.2 10.6H3a1.3 1.3 0 0 1-1.3-1.3V3.2A1.3 1.3 0 0 1 3 1.9h6.1a1.3 1.3 0 0 1 1.3 1.3v.2",
+        stroke: "currentColor",
+        "stroke-width": "1.25",
+        "stroke-linecap": "round",
+      },
+    },
+  ]);
+}
+
 function extractWorkspaceName(rawWorkspace, fallbackLabel) {
   if (!rawWorkspace || typeof rawWorkspace !== "string") return fallbackLabel;
   let cleaned = rawWorkspace.trim().replace(/^file:\/+/i, "");
@@ -315,6 +340,41 @@ export function createSessionsHub({
     syncFavorites(nextIds);
   }
 
+  async function copySessionId(session) {
+    const id = String(session?.id || "").trim();
+    if (!id) return;
+    let copied = false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(id);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied && typeof document !== "undefined" && document.body) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = id;
+        ta.setAttribute("readonly", "readonly");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        ta.style.pointerEvents = "none";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = Boolean(document.execCommand?.("copy"));
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      showFeedback(tr("sessions.copiedIdNotice", "已复制会话 ID：{id}", { id: `${id.slice(0, 8)}…` }));
+    } else {
+      onToast?.(tr("sessions.copyIdFailed", "复制失败，请手动查看 ID：{id}", { id }), "error");
+    }
+  }
+
   function moveFavorite(id, delta) {
     const idx = favoriteIds.indexOf(id);
     const targetIdx = idx + delta;
@@ -444,6 +504,20 @@ export function createSessionsHub({
       actions.appendChild(readBtn);
     }
 
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "session-action-btn";
+    copyBtn.dataset.copySessionId = session.id;
+    const copyTitle = tr("sessions.copyIdBtn", "复制会话 ID");
+    copyBtn.title = `${copyTitle} (${session.id.slice(0, 8)})`;
+    copyBtn.setAttribute("aria-label", copyTitle);
+    copyBtn.appendChild(createCopyIdIcon());
+    copyBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void copySessionId(session);
+    });
+    actions.appendChild(copyBtn);
+
     const starBtn = document.createElement("button");
     starBtn.type = "button";
     starBtn.className = `session-action-btn${isFav ? " is-favorited" : ""}`;
@@ -527,6 +601,20 @@ export function createSessionsHub({
       toggleFavorite(session.id);
     });
 
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "session-action-btn";
+    copyBtn.dataset.copySessionId = session.id;
+    const copyTitle = tr("sessions.copyIdBtn", "复制会话 ID");
+    copyBtn.title = `${copyTitle} (${session.id.slice(0, 8)})`;
+    copyBtn.setAttribute("aria-label", copyTitle);
+    copyBtn.appendChild(createCopyIdIcon());
+    copyBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void copySessionId(session);
+    });
+
+    actions.appendChild(copyBtn);
     actions.appendChild(upBtn);
     actions.appendChild(downBtn);
     actions.appendChild(removeBtn);
