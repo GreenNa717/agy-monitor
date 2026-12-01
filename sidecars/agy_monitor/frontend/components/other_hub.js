@@ -46,6 +46,13 @@ async function copyTextSafe(text) {
   }
 }
 
+const ANTI_BAN_SAFETY_RANK = Object.freeze({
+  off: 0,
+  high: 1,
+  medium: 2,
+  strict: 3,
+});
+
 function normalizeAntiBanLevelLocal(raw, legacyEnabled = undefined) {
   if (typeof raw === "string") {
     const clean = raw.trim().toLowerCase();
@@ -56,7 +63,13 @@ function normalizeAntiBanLevelLocal(raw, legacyEnabled = undefined) {
   if (typeof legacyEnabled === "boolean") {
     return legacyEnabled ? "strict" : "off";
   }
-  return "high";
+  return "medium";
+}
+
+function isAntiBanDowngrade(fromLevel, toLevel) {
+  const fromRank = ANTI_BAN_SAFETY_RANK[normalizeAntiBanLevelLocal(fromLevel)] ?? 2;
+  const toRank = ANTI_BAN_SAFETY_RANK[normalizeAntiBanLevelLocal(toLevel)] ?? 2;
+  return toRank < fromRank;
 }
 
 function buildAntiBanPolicyLocal(level) {
@@ -96,6 +109,14 @@ export function createOtherHub({
   const antiBanNoteEl = document.getElementById("otherAntiBanNote");
   const antiBanTagEls = antiBanCardEl ? Array.from(antiBanCardEl.querySelectorAll("[data-antiban-tag]")) : [];
 
+  const confirmModalEl = document.getElementById("antiBanConfirmModal");
+  const confirmTransitionEl = document.getElementById("antiBanConfirmTransition");
+  const confirmLeadEl = document.getElementById("antiBanConfirmLead");
+  const confirmClausesEl = document.getElementById("antiBanConfirmClauses");
+  const confirmOkBtn = document.getElementById("antiBanConfirmOkBtn");
+  const confirmCancelBtn = document.getElementById("antiBanConfirmCancelBtn");
+  const confirmCloseEls = confirmModalEl ? Array.from(confirmModalEl.querySelectorAll("[data-antiban-confirm-close]")) : [];
+
   const toggleInput = document.getElementById("otherQuotaToggle");
   const statusBadgeEl = document.getElementById("otherQuotaStatusBadge");
   const channelValEl = document.getElementById("otherQuotaChannelVal");
@@ -117,7 +138,8 @@ export function createOtherHub({
   let busyProxyTest = false;
   let proxyUrlDirty = false;
   let busyAntiBan = false;
-  let lastNonOffAntiBanLevel = "high";
+  let lastNonOffAntiBanLevel = "medium";
+  let pendingDowngradeLevel = "";
   let busyToggle = false;
   let busyLite = false;
   let busySl = false;
@@ -125,10 +147,10 @@ export function createOtherHub({
   const cleanups = [];
 
   const state = {
-    antiBanLevel: "high",
+    antiBanLevel: "medium",
     antiBanMode: true,
     proxy: {
-      enabled: true,
+      enabled: false,
       mode: "auto",
       url: "",
       bypass: "localhost,127.0.0.1,::1",
@@ -183,6 +205,17 @@ export function createOtherHub({
       proxyCardEl.classList.toggle("is-proxy-active", enabled);
       proxyCardEl.classList.toggle("is-disabled", !enabled);
       proxyCardEl.classList.toggle("is-antiban-locked", antiBanLocked);
+      if (antiBanLocked) {
+        proxyCardEl.setAttribute(
+          "data-antiban-lock-tip",
+          tr(
+            "other.antiBanLockTipProxy",
+            "当前防封等级已禁用免 TUN 代理，请前往「其他」页修改防封模式等级（调低至「仅禁高危」或关闭）后才可使用。"
+          )
+        );
+      } else {
+        proxyCardEl.removeAttribute("data-antiban-lock-tip");
+      }
     }
     if (proxyBodyEl) {
       proxyBodyEl.hidden = !enabled;
@@ -286,7 +319,36 @@ export function createOtherHub({
     const antiBanEnabled = abPolicy.enabled;
     const quotaLockedByAntiBan = abPolicy.blockActiveQuotaRpc;
 
-    if (antiBanToggleInput) {
+    if (confirmCloseEls.length > 0) {
+    const onCancelConfirm = () => closeAntiBanConfirmModal();
+    confirmCloseEls.forEach((el) => {
+      el.addEventListener("click", onCancelConfirm);
+      cleanups.push(() => el.removeEventListener("click", onCancelConfirm));
+    });
+  }
+  if (confirmOkBtn) {
+    const onConfirmProceed = () => {
+      const target = pendingDowngradeLevel;
+      if (!target) {
+        closeAntiBanConfirmModal();
+        return;
+      }
+      void applyAntiBanLevel(target, { confirmed: true });
+    };
+    confirmOkBtn.addEventListener("click", onConfirmProceed);
+    cleanups.push(() => confirmOkBtn.removeEventListener("click", onConfirmProceed));
+  }
+  if (confirmModalEl && typeof document !== "undefined") {
+    const onConfirmKeyDown = (e) => {
+      if (e.key === "Escape" && !confirmModalEl.hidden) {
+        e.preventDefault();
+        closeAntiBanConfirmModal();
+      }
+    };
+    document.addEventListener("keydown", onConfirmKeyDown);
+    cleanups.push(() => document.removeEventListener("keydown", onConfirmKeyDown));
+  }
+  if (antiBanToggleInput) {
       antiBanToggleInput.checked = antiBanEnabled;
       antiBanToggleInput.disabled = busyAntiBan;
       antiBanToggleInput.setAttribute("aria-checked", String(antiBanEnabled));
@@ -364,6 +426,17 @@ export function createOtherHub({
     if (quotaCardEl) {
       quotaCardEl.classList.toggle("is-disabled", !enabled || quotaLockedByAntiBan);
       quotaCardEl.classList.toggle("is-antiban-locked", quotaLockedByAntiBan);
+      if (quotaLockedByAntiBan) {
+        quotaCardEl.setAttribute(
+          "data-antiban-lock-tip",
+          tr(
+            "other.antiBanLockTipQuota",
+            "当前「极致防封」已禁用主动额度查询，请前往「其他」页修改防封模式等级（调低至「禁中高危」或以下）后才可使用。"
+          )
+        );
+      } else {
+        quotaCardEl.removeAttribute("data-antiban-lock-tip");
+      }
     }
 
     if (statusBadgeEl) {
@@ -465,10 +538,119 @@ export function createOtherHub({
     }
   }
 
-  async function applyAntiBanLevel(nextLevel) {
+  function getAntiBanLevelLabel(level) {
+    const lvl = normalizeAntiBanLevelLocal(level);
+    if (lvl === "strict") return tr("other.antiBanLevelStrict", "极致防封");
+    if (lvl === "medium") return tr("other.antiBanLevelMedium", "禁中高危");
+    if (lvl === "high") return tr("other.antiBanLevelHigh", "仅禁高危");
+    return tr("other.antiBanLevelOff", "关闭");
+  }
+
+  function buildDowngradeClauses(fromLevel, toLevel) {
+    const fromPolicy = buildAntiBanPolicyLocal(fromLevel);
+    const toPolicy = buildAntiBanPolicyLocal(toLevel);
+    const clauses = [];
+    if (fromPolicy.blockAccounts && !toPolicy.blockAccounts) {
+      clauses.push({
+        title: tr("other.antiBanClause6aTitle", "条款 6(a) · 官方运行时外使用凭证"),
+        desc: tr(
+          "other.antiBanClause6aDesc",
+          "解锁多账号 OAuth 抓取、凭证导入/导出与外部令牌刷新。官方条款禁止在 Antigravity 官方运行时之外使用其发放的 OAuth 凭证或权益。"
+        ),
+        lowRisk: false,
+      });
+      clauses.push({
+        title: tr("other.antiBanClause6cTitle", "条款 6(c) · 权益池化与多号轮换风险"),
+        desc: tr(
+          "other.antiBanClause6cDesc",
+          "解锁多账号手动/自动切号。官方条款禁止共享、池化或规避个人配额限制，高频切号存在封禁风险。"
+        ),
+        lowRisk: false,
+      });
+    }
+    if ((fromPolicy.blockHostInject && !toPolicy.blockHostInject) || (fromPolicy.blockProxy && !toPolicy.blockProxy)) {
+      clauses.push({
+        title: tr("other.antiBanClause6bTitle", "条款 6(b) · 修改或介入官方运行时"),
+        desc: tr(
+          "other.antiBanClause6bDesc",
+          "解锁 app.asar 持久注入（原生壁纸 / 输入框状态栏 / 免 TUN 代理）、CDP 调试注入与主窗口汉化。官方白名单仅适用于未修改的官方客户端。"
+        ),
+        lowRisk: false,
+      });
+    }
+    if (fromPolicy.blockActiveQuotaRpc && !toPolicy.blockActiveQuotaRpc) {
+      clauses.push({
+        title: tr("other.antiBanClauseLocalRpcTitle", "低风险提示 · 本机内部额度 RPC"),
+        desc: tr(
+          "other.antiBanClauseLocalRpcDesc",
+          "解锁本机回环 language_server 只读额度查询。不修改官方客户端且风控风险极低，但仍属非公开内部接口；追求零调用请维持「极致防封」。"
+        ),
+        lowRisk: true,
+      });
+    }
+    return clauses;
+  }
+
+  function closeAntiBanConfirmModal() {
+    pendingDowngradeLevel = "";
+    if (confirmModalEl) {
+      confirmModalEl.hidden = true;
+    }
+    render();
+  }
+
+  function openAntiBanConfirmModal(fromLevel, toLevel) {
+    if (!confirmModalEl) return false;
+    pendingDowngradeLevel = toLevel;
+    const fromLabel = getAntiBanLevelLabel(fromLevel);
+    const toLabel = getAntiBanLevelLabel(toLevel);
+    if (confirmTransitionEl) {
+      confirmTransitionEl.textContent = `${fromLabel} → ${toLabel}`;
+    }
+    if (confirmLeadEl) {
+      confirmLeadEl.textContent = tr(
+        "other.antiBanConfirmLead",
+        "你即将把防封模式从「{from}」切换为「{to}」，解锁的功能将触及以下 Google Antigravity 服务条款：",
+        { from: fromLabel, to: toLabel }
+      );
+    }
+    if (confirmClausesEl) {
+      confirmClausesEl.textContent = "";
+      const clauses = buildDowngradeClauses(fromLevel, toLevel);
+      clauses.forEach((item) => {
+        const card = document.createElement("div");
+        card.className = `antiban-clause-item${item.lowRisk ? " is-low-risk" : ""}`;
+        card.setAttribute("role", "listitem");
+        const titleEl = document.createElement("strong");
+        titleEl.className = "antiban-clause-title";
+        titleEl.textContent = item.title;
+        const descEl = document.createElement("p");
+        descEl.className = "antiban-clause-desc";
+        descEl.textContent = item.desc;
+        card.appendChild(titleEl);
+        card.appendChild(descEl);
+        confirmClausesEl.appendChild(card);
+      });
+    }
+    confirmModalEl.hidden = false;
+    render();
+    confirmCancelBtn?.focus?.();
+    return true;
+  }
+
+  async function applyAntiBanLevel(nextLevel, { confirmed = false } = {}) {
     if (busyAntiBan || destroyed) return;
     const normalizedLevel = normalizeAntiBanLevelLocal(nextLevel);
     if (normalizedLevel === state.antiBanLevel) return;
+    if (!confirmed && isAntiBanDowngrade(state.antiBanLevel, normalizedLevel)) {
+      if (openAntiBanConfirmModal(state.antiBanLevel, normalizedLevel)) {
+        return;
+      }
+    }
+    pendingDowngradeLevel = "";
+    if (confirmModalEl) {
+      confirmModalEl.hidden = true;
+    }
     busyAntiBan = true;
     render();
 

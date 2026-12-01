@@ -828,6 +828,11 @@ export function createThemeStudio({
       : (typeof bd.launcherCmdPath === "string" ? bd.launcherCmdPath : "");
 
     const antiBan = Boolean(state.antiBanMode);
+    const hostInjectLockTip = tr(
+      "other.antiBanLockTipHostInject",
+      "当前防封等级已禁用此项，请前往「其他」页修改防封模式等级（调低至「仅禁高危」或关闭）后才可使用。",
+      "Disabled by current Anti-Ban level. Go to the \"Other\" tab and lower Anti-Ban to \"High Only\" or \"Off\" to use it."
+    );
     if (themeAntiBanBanner) {
       themeAntiBanBanner.hidden = !antiBan;
     }
@@ -840,6 +845,11 @@ export function createThemeStudio({
       btn.classList.toggle("is-antiban-disabled", lockedByAntiBan);
       btn.setAttribute("aria-selected", String(isCurrent));
       btn.disabled = !supported || lockedByAntiBan;
+      if (lockedByAntiBan) {
+        btn.setAttribute("data-antiban-lock-tip", hostInjectLockTip);
+      } else {
+        btn.removeAttribute("data-antiban-lock-tip");
+      }
     });
 
     if (backdropToggleBtn) {
@@ -1059,6 +1069,11 @@ export function createThemeStudio({
       nativeHudAutoReinjectBtn.classList.toggle("is-antiban-disabled", antiBan);
       nativeHudAutoReinjectBtn.setAttribute("aria-pressed", String(autoReinject && !antiBan));
       nativeHudAutoReinjectBtn.disabled = hudMode === "uia" || antiBan;
+      if (antiBan) {
+        nativeHudAutoReinjectBtn.setAttribute("data-antiban-lock-tip", hostInjectLockTip);
+      } else {
+        nativeHudAutoReinjectBtn.removeAttribute("data-antiban-lock-tip");
+      }
     }
     nativeHudModeBtns.forEach((btn) => {
       const m = btn.getAttribute("data-hud-mode");
@@ -1068,21 +1083,41 @@ export function createThemeStudio({
       btn.classList.toggle("is-antiban-disabled", lockedByAntiBan);
       btn.setAttribute("aria-selected", String(isCur));
       btn.disabled = !supported || lockedByAntiBan;
+      if (lockedByAntiBan) {
+        btn.setAttribute("data-antiban-lock-tip", hostInjectLockTip);
+      } else {
+        btn.removeAttribute("data-antiban-lock-tip");
+      }
     });
     if (nativeHudInstallBtn) {
       nativeHudInstallBtn.disabled = !supported || hudMode === "uia" || antiBan;
       nativeHudInstallBtn.classList.toggle("is-antiban-disabled", antiBan);
+      if (antiBan) {
+        nativeHudInstallBtn.setAttribute("data-antiban-lock-tip", hostInjectLockTip);
+      } else {
+        nativeHudInstallBtn.removeAttribute("data-antiban-lock-tip");
+      }
     }
     if (nativeHudRestoreBtn) {
       nativeHudRestoreBtn.disabled = !supported || (!asarInstalled && !nh.bakExists && !cdpHudLive);
     }
     if (languageSectionEl) {
       languageSectionEl.classList.toggle("is-antiban-locked", antiBan);
+      if (antiBan) {
+        languageSectionEl.setAttribute("data-antiban-lock-tip", hostInjectLockTip);
+      } else {
+        languageSectionEl.removeAttribute("data-antiban-lock-tip");
+      }
     }
     if (languageSelector) {
       languageSelector.querySelectorAll("[data-lang]").forEach((btn) => {
         btn.disabled = antiBan;
         btn.classList.toggle("is-antiban-disabled", antiBan);
+        if (antiBan) {
+          btn.setAttribute("data-antiban-lock-tip", hostInjectLockTip);
+        } else {
+          btn.removeAttribute("data-antiban-lock-tip");
+        }
       });
     }
 

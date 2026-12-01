@@ -272,9 +272,9 @@ test('hud_injector: embedded scripts are valid JS, support Scheme 3 persistent w
     const storage = createStorage(paths);
     const themes = await storage.getThemes();
     assert.equal(themes.hudEnabled, true);
-    assert.equal(themes.hudInjectionMode, 'asar');
-    assert.equal(themes.hudAutoReinject, true);
-    assert.equal(themes.hostThemeMode, 'inject');
+    assert.equal(themes.hudInjectionMode, 'uia');
+    assert.equal(themes.hudAutoReinject, false);
+    assert.equal(themes.hostThemeMode, 'backdrop');
 
     // Stage live wallpaper CSS for Scheme 3 (inject) and verify clear on backdrop/disabled
     const stagedOn = await stageLiveWallpaperCss(paths, { ...themes, hostThemeMode: 'inject' });

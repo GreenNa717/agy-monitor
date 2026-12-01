@@ -1844,3 +1844,204 @@ test('Accounts Hub weighted quota summary (Ultra 20x=2000%, Ultra 5x=500%, Plus=
   assert.equal(document.getElementById('accSummaryHint').textContent, '可用总容量 3000%');
   assert.ok(document.getElementById('accSummaryGrid').textContent.includes('1900/3000%'));
 });
+
+test('frontend DOM: Anti-Ban downgrade ToS confirmation modal, locked hover tooltip, and Accounts gate', async (t) => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const { document } = createMiniDom(html);
+  const prevGlobals = { document: globalThis.document, window: globalThis.window };
+
+  let currentLevel = 'medium';
+  const antiBanPosts = [];
+
+  const makePolicy = (lvl) => ({
+    level: lvl,
+    enabled: lvl !== 'off',
+    blockAccounts: lvl !== 'off',
+    blockHostInject: lvl === 'medium' || lvl === 'strict',
+    blockProxy: lvl === 'medium' || lvl === 'strict',
+    blockActiveQuotaRpc: lvl === 'strict',
+  });
+
+  const mockWindow = {
+    location: { search: '' },
+    innerWidth: 420,
+    innerHeight: 720,
+    sidecar: {
+      async fetch(url, options = {}) {
+        const u = String(url);
+        if (u === '/api/preferences/anti-ban' && options.method === 'POST') {
+          const body = JSON.parse(String(options.body || '{}'));
+          currentLevel = body.level || (body.enabled ? 'strict' : 'off');
+          antiBanPosts.push(currentLevel);
+          const policy = makePolicy(currentLevel);
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                ok: true,
+                antiBanLevel: currentLevel,
+                antiBanMode: policy.enabled,
+                antiBanPolicy: policy,
+                proxy: { enabled: !policy.blockProxy, mode: 'auto', url: '' },
+                quotaQueryEnabled: true,
+                quotaCompliance: { quotaQueryEnabled: true, passiveOnly: policy.blockActiveQuotaRpc, statusLine: {} },
+                themeState: {
+                  hostThemeMode: policy.blockHostInject ? 'backdrop' : 'inject',
+                  hudInjectionMode: policy.blockHostInject ? 'uia' : 'asar',
+                  hudAutoReinject: !policy.blockHostInject,
+                },
+              };
+            },
+          };
+        }
+        if (u.startsWith('/api/preferences')) {
+          const policy = makePolicy(currentLevel);
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                language: 'zh-CN',
+                windowCap: 512000,
+                antiBanLevel: currentLevel,
+                antiBanMode: policy.enabled,
+                antiBanPolicy: policy,
+                proxy: { enabled: !policy.blockProxy, mode: 'auto', url: '' },
+                quotaQueryEnabled: true,
+                quotaCompliance: { quotaQueryEnabled: true, passiveOnly: policy.blockActiveQuotaRpc, statusLine: {} },
+                prompts: [],
+                themeState: {
+                  hostThemeMode: policy.blockHostInject ? 'backdrop' : 'inject',
+                  hudInjectionMode: policy.blockHostInject ? 'uia' : 'asar',
+                  hudAutoReinject: !policy.blockHostInject,
+                },
+                backdropStatus: { supported: true },
+                availableModels: [],
+              };
+            },
+          };
+        }
+        if (u.startsWith('/api/quota')) {
+          return { ok: true, status: 200, async json() { return { ok: true, available: true, groups: [] }; } };
+        }
+        if (u.startsWith('/api/accounts')) {
+          return { ok: true, status: 200, async json() { return { ok: true, supported: true, accounts: [], groups: ['default'] }; } };
+        }
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              unchanged: false,
+              etag: 'e-ab-ui',
+              activeConvId: 'conv-ab-ui',
+              quotaQueryEnabled: true,
+              contextPie: { windowCap: 512000, totalUsed: 500, percent: 1, segments: {} },
+              tokenUsage: { scope: 'current', range: 'today', totalTokens: 500, models: [] },
+              sessionsHub: { active: [], unread: [], recent: [], favorites: [], allSelectable: [] },
+              runtimeTelemetry: { latestTokPerSec: null, upstreamModelId: '', upstreamModelStatus: 'no_baseline' },
+              availableModels: [],
+            };
+          },
+        };
+      },
+      onWorkspaceChange() {
+        return () => {};
+      },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  globalThis.document = document;
+  globalThis.window = mockWindow;
+
+  const { mountMonitorApp } = await import(`${pathToFileURL(path.join(FRONTEND_DIR, 'app.js')).href}?abui=${Date.now()}`);
+  const controller = mountMonitorApp();
+  t.after(() => {
+    controller?.destroy?.();
+    globalThis.document = prevGlobals.document;
+    globalThis.window = prevGlobals.window;
+  });
+
+  await controller.readyPromise;
+
+  // 1. Accounts tab shows "关闭防封模式才可使用" & jump button switches to Other tab
+  const accTabBtn = document.querySelector('[data-subnav="accounts"]');
+  const otherPanel = document.getElementById('panelOther');
+  const accBanner = document.getElementById('accAntiBanBanner');
+  const accGoBtn = document.getElementById('accGoToOtherAntiBanBtn');
+  accTabBtn.click();
+  assert.equal(accBanner.hidden, false);
+  assert.ok(accBanner.textContent.includes('关闭防封模式才可使用'));
+  accGoBtn.click();
+  assert.equal(otherPanel.hidden, false);
+
+  // 2. Hovering greyed-out locked elements pops up mini tooltip pointing to Other tab Anti-Ban level
+  const lockTip = document.getElementById('antiBanLockTooltip');
+  const lockTipText = document.getElementById('antiBanLockTooltipText');
+  const proxyCard = document.getElementById('otherProxyCard');
+  assert.equal(proxyCard.classList.contains('is-antiban-locked'), true);
+  assert.ok(proxyCard.getAttribute('data-antiban-lock-tip').includes('其他'));
+  document.dispatchEvent({ type: 'mouseover', target: proxyCard, clientX: 80, clientY: 120 });
+  assert.equal(lockTip.hidden, false);
+  assert.ok(lockTipText.textContent.includes('其他'));
+  document.dispatchEvent({ type: 'mousemove', target: document.getElementById('otherAntiBanCard'), clientX: 10, clientY: 10 });
+  assert.equal(lockTip.hidden, true);
+
+  // Also verify Theme tab disabled button triggers hover tooltip even when mousemove lands on parent container
+  const themeModeGroup = document.getElementById('hostThemeModeGroup');
+  const themeInjectBtn = document.querySelector('[data-host-mode="inject"]');
+  assert.equal(themeInjectBtn.disabled, true);
+  assert.ok(themeInjectBtn.getAttribute('data-antiban-lock-tip').includes('其他'));
+  document.dispatchEvent({ type: 'mousemove', target: themeModeGroup, clientX: 60, clientY: 40 });
+  assert.equal(lockTip.hidden, false);
+  assert.ok(lockTipText.textContent.includes('其他'));
+  document.dispatchEvent({ type: 'mousemove', target: document.getElementById('otherAntiBanCard'), clientX: 10, clientY: 10 });
+  assert.equal(lockTip.hidden, true);
+
+  // 3. Upgrading to SAFER level (medium -> strict) applies immediately with NO confirmation modal
+  const confirmModal = document.getElementById('antiBanConfirmModal');
+  const clausesEl = document.getElementById('antiBanConfirmClauses');
+  const confirmOkBtn = document.getElementById('antiBanConfirmOkBtn');
+  const confirmCancelBtn = document.getElementById('antiBanConfirmCancelBtn');
+
+  document.querySelector('[data-antiban-level="strict"]').click();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(confirmModal.hidden, true);
+  assert.deepEqual(antiBanPosts, ['strict']);
+
+  // 4. Downgrading to MORE DANGEROUS level (strict -> high) MUST open confirmation modal & block API until confirmed
+  document.querySelector('[data-antiban-level="high"]').click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(confirmModal.hidden, false);
+  assert.equal(antiBanPosts.length, 1, 'Must NOT call /api/preferences/anti-ban before user confirms');
+  assert.ok(clausesEl.textContent.includes('条款 6(b)'), 'Must list Clause 6(b) for host injection/proxy unlock');
+  assert.ok(confirmModal.textContent.includes('免责声明'));
+
+  // Cancelling keeps level at strict with zero extra requests
+  confirmCancelBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(confirmModal.hidden, true);
+  assert.equal(antiBanPosts.length, 1);
+
+  // Turning master Anti-Ban switch OFF (strict -> off) opens modal listing 6(a), 6(c), 6(b) and snaps switch back until confirmed
+  const abToggle = document.getElementById('otherAntiBanToggle');
+  abToggle.checked = false;
+  abToggle.dispatchEvent({ type: 'change', target: abToggle });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(confirmModal.hidden, false);
+  assert.equal(abToggle.checked, true, 'Toggle must revert visually until user confirms');
+  assert.ok(clausesEl.textContent.includes('条款 6(a)'));
+  assert.ok(clausesEl.textContent.includes('条款 6(c)'));
+  assert.ok(clausesEl.textContent.includes('条款 6(b)'));
+  assert.equal(antiBanPosts.length, 1);
+
+  // Confirming proceeds and calls POST /api/preferences/anti-ban with 'off'
+  confirmOkBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(confirmModal.hidden, true);
+  assert.deepEqual(antiBanPosts, ['strict', 'off']);
+  assert.equal(accBanner.hidden, true);
+});

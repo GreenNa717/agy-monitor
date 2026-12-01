@@ -1716,6 +1716,7 @@ export function createAccountsHub({
   }
 
   function applyAntiBanUi() {
+    const accountsLockTip = "当前防封模式已禁用多账号功能，请前往「其他」页关闭防封模式后才可使用。";
     if (antiBanBannerEl) {
       antiBanBannerEl.hidden = !antiBanMode;
     }
@@ -1725,6 +1726,11 @@ export function createAccountsHub({
         .querySelectorAll(".acc-toolbar-card, .acc-summary-card, .acc-group-bar, .acc-filter-bar, .acc-list")
         .forEach((el) => {
           el.classList.toggle("is-antiban-locked", antiBanMode);
+          if (antiBanMode) {
+            el.setAttribute("data-antiban-lock-tip", accountsLockTip);
+          } else {
+            el.removeAttribute("data-antiban-lock-tip");
+          }
         });
     }
     if (antiBanMode) {
@@ -1747,6 +1753,11 @@ export function createAccountsHub({
           btn.disabled = false;
         }
         btn.classList.toggle("is-antiban-disabled", antiBanMode);
+        if (antiBanMode) {
+          btn.setAttribute("data-antiban-lock-tip", accountsLockTip);
+        } else {
+          btn.removeAttribute("data-antiban-lock-tip");
+        }
       }
     });
   }

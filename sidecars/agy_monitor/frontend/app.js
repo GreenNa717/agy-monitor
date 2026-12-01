@@ -172,14 +172,14 @@ export function mountMonitorApp() {
     etag: "",
     quotaQueryEnabled: true,
     liteMode: false,
-    antiBanLevel: "high",
+    antiBanLevel: "medium",
     antiBanMode: true,
     antiBanPolicy: {
-      level: "high",
+      level: "medium",
       enabled: true,
       blockAccounts: true,
-      blockHostInject: false,
-      blockProxy: false,
+      blockHostInject: true,
+      blockProxy: true,
       blockActiveQuotaRpc: false,
     },
     preferences: null,
@@ -244,6 +244,7 @@ export function mountMonitorApp() {
   const mountedExtensions = [];
 
   const subnav = initSubnavTabs(cleanups, (tabKey) => {
+    hideAntiBanLockTooltip?.();
     components.masteryHub?.setTabActive?.(tabKey === "mastery");
     components.accountsHub?.setTabActive?.(tabKey === "accounts");
     components.boostHub?.setTabActive?.(tabKey === "boost");
@@ -255,6 +256,145 @@ export function mountMonitorApp() {
     mountedExtensions.forEach((ext) => ext?.onTabChange?.(tabKey));
   });
   applyDomI18n(document, translator);
+
+  let antiBanPulseTimer = null;
+  const goToAntiBanSettings = () => {
+    hideAntiBanLockTooltip?.();
+    subnav.activateTab("other");
+    const abCard = document.getElementById("otherAntiBanCard");
+    if (abCard) {
+      abCard.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      abCard.classList.remove("is-antiban-focus-pulse");
+      abCard.classList.add("is-antiban-focus-pulse");
+      clearTimeout(antiBanPulseTimer);
+      antiBanPulseTimer = setTimeout(() => {
+        abCard.classList.remove("is-antiban-focus-pulse");
+      }, 1400);
+    }
+  };
+  document.querySelectorAll("[data-go-antiban-settings]").forEach((btn) => {
+    btn.addEventListener("click", goToAntiBanSettings);
+    cleanups.push(() => btn.removeEventListener("click", goToAntiBanSettings));
+  });
+
+  const lockTipEl = document.getElementById("antiBanLockTooltip");
+  const lockTipTitleEl = document.getElementById("antiBanLockTooltipTitle");
+  const lockTipTextEl = document.getElementById("antiBanLockTooltipText");
+  let activeLockTipTarget = null;
+
+  function hideAntiBanLockTooltip() {
+    activeLockTipTarget = null;
+    if (lockTipEl) {
+      lockTipEl.hidden = true;
+    }
+  }
+
+  function findHoveredAntiBanLockedEl(event) {
+    const target = event?.target;
+    if (!target || typeof target.closest !== "function") return null;
+    if (target.closest(".modal-overlay")) return null;
+
+    // 1. Direct or ancestor match (locked cards, language section, accounts toolbar)
+    const direct = target.closest("[data-antiban-lock-tip]");
+    if (direct && !direct.hidden) return direct;
+
+    // 2. Hit-test locked descendants of event.target (handles native <button disabled>
+    //    and pointer-events:none bars whose pointer events land on their parent container)
+    const x = Number(event?.clientX);
+    const y = Number(event?.clientY);
+    if (Number.isFinite(x) && Number.isFinite(y) && typeof target.querySelectorAll === "function") {
+      let bestEl = null;
+      let bestArea = Infinity;
+      target.querySelectorAll("[data-antiban-lock-tip]").forEach((el) => {
+        if (el.hidden || typeof el.getBoundingClientRect !== "function") return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          const area = rect.width * rect.height;
+          if (area <= bestArea) {
+            bestArea = area;
+            bestEl = el;
+          }
+        }
+      });
+      if (bestEl) return bestEl;
+    }
+
+    return null;
+  }
+
+  function positionAntiBanLockTooltip(anchorEl, event) {
+    if (!lockTipEl) return;
+    const vw = typeof window !== "undefined" && window.innerWidth ? window.innerWidth : 420;
+    const vh = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : 640;
+    const pad = 8;
+    const tipRect = typeof lockTipEl.getBoundingClientRect === "function" ? lockTipEl.getBoundingClientRect() : null;
+    const tipW = tipRect && tipRect.width > 0 ? tipRect.width : 236;
+    const tipH = tipRect && tipRect.height > 0 ? tipRect.height : 64;
+
+    const anchorRect = anchorEl && typeof anchorEl.getBoundingClientRect === "function" ? anchorEl.getBoundingClientRect() : null;
+    const rawX = Number.isFinite(Number(event?.clientX))
+      ? Number(event.clientX) + 12
+      : anchorRect
+        ? anchorRect.left
+        : pad;
+    const rawY = Number.isFinite(Number(event?.clientY))
+      ? Number(event.clientY) + 14
+      : anchorRect
+        ? anchorRect.bottom + 8
+        : pad;
+
+    let left = Math.min(Math.max(pad, rawX), Math.max(pad, vw - tipW - pad));
+    let top = rawY;
+    if (top + tipH + pad > vh) {
+      const aboveY = Number.isFinite(Number(event?.clientY))
+        ? Number(event.clientY) - tipH - 12
+        : anchorRect
+          ? anchorRect.top - tipH - 8
+          : pad;
+      top = Math.max(pad, aboveY);
+    }
+    lockTipEl.style.left = `${Math.round(left)}px`;
+    lockTipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  if (lockTipEl && typeof document !== "undefined") {
+    const onAntiBanPointerMove = (event) => {
+      const matched = findHoveredAntiBanLockedEl(event);
+      if (!matched) {
+        if (activeLockTipTarget) hideAntiBanLockTooltip();
+        return;
+      }
+      const tipText = matched.getAttribute("data-antiban-lock-tip") || "";
+      if (!tipText) {
+        hideAntiBanLockTooltip();
+        return;
+      }
+      if (activeLockTipTarget !== matched) {
+        activeLockTipTarget = matched;
+        if (lockTipTitleEl) {
+          lockTipTitleEl.textContent = translator("other.antiBanLockTipTitle");
+        }
+        if (lockTipTextEl) {
+          lockTipTextEl.textContent = tipText;
+        }
+        lockTipEl.hidden = false;
+      }
+      positionAntiBanLockTooltip(matched, event);
+    };
+    const onAntiBanPointerLeave = () => hideAntiBanLockTooltip();
+    document.addEventListener("mousemove", onAntiBanPointerMove, { passive: true });
+    document.addEventListener("mouseover", onAntiBanPointerMove, { passive: true });
+    document.addEventListener("scroll", onAntiBanPointerLeave, { capture: true, passive: true });
+    document.documentElement?.addEventListener?.("mouseleave", onAntiBanPointerLeave);
+    cleanups.push(() => {
+      document.removeEventListener("mousemove", onAntiBanPointerMove);
+      document.removeEventListener("mouseover", onAntiBanPointerMove);
+      document.removeEventListener("scroll", onAntiBanPointerLeave, true);
+      document.documentElement?.removeEventListener?.("mouseleave", onAntiBanPointerLeave);
+      clearTimeout(antiBanPulseTimer);
+    });
+  }
 
   function applyLanguage(nextLang) {
     const normalized = normalizeLang(nextLang);
@@ -322,7 +462,7 @@ export function mountMonitorApp() {
         typeof source.antiBanMode === "boolean" ? source.antiBanMode : undefined,
       );
     }
-    let lvl = "high";
+    let lvl = "medium";
     if (typeof source === "string") {
       const clean = source.trim().toLowerCase();
       if (clean === "off" || clean === "high" || clean === "medium" || clean === "strict") {

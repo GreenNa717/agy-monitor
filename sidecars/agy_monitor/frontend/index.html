@@ -607,6 +607,7 @@
           <div class="antiban-banner" id="themeAntiBanBanner" role="status" hidden>
             <span class="antiban-banner-dot" aria-hidden="true"></span>
             <span class="antiban-banner-text" data-i18n="theme.antiBanBanner">防封模式已开启：已切换为零侵入「贴背透明」与「旧版浮窗」并还原原版 app.asar，宿主注入与主窗汉化已禁用。</span>
+            <button class="antiban-banner-action-btn" id="themeGoToOtherAntiBanBtn" type="button" data-go-antiban-settings data-i18n="other.goToAntiBanBtn">前往「其他」页修改</button>
           </div>
           <!-- 模块一：色调与自定义方案保存 -->
           <section class="theme-section" aria-label="色调与撞色配置">
@@ -894,9 +895,18 @@
 
         <!-- 账号面板：多账号 OAuth 授权 / 导入 / 额度监控 / 安全无感切换 -->
         <div class="monitor-tab-panel monitor-accounts-panel" id="panelAccounts" data-subnav-panel="accounts" hidden>
-          <div class="antiban-banner" id="accAntiBanBanner" role="status" hidden>
-            <span class="antiban-banner-dot" aria-hidden="true"></span>
-            <span class="antiban-banner-text" data-i18n="accounts.antiBanBanner">防封模式已开启：多账号 OAuth 抓取、凭证导入与自动切号已全部灰显禁用，可在「其他」页随时关闭。</span>
+          <div class="antiban-banner antiban-accounts-gate" id="accAntiBanBanner" role="status" hidden>
+            <div class="antiban-accounts-gate-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path d="M8 1.6 13.2 3.8v3.7c0 3.2-2.1 5.7-5.2 6.9-3.1-1.2-5.2-3.7-5.2-6.9V3.8L8 1.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+                <path d="M6.2 7.8V6.7a1.8 1.8 0 0 1 3.6 0v1.1M5.6 7.8h4.8v3.1H5.6V7.8Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <div class="antiban-accounts-gate-copy">
+              <div class="antiban-accounts-gate-title" data-i18n="accounts.antiBanGateTitle">关闭防封模式才可使用</div>
+              <div class="antiban-banner-text" data-i18n="accounts.antiBanGateDesc">当前防封模式已锁定多账号 OAuth 授权、凭证导入与自动切号；如需使用，请前往「其他」页关闭防封模式。</div>
+            </div>
+            <button class="antiban-banner-action-btn" id="accGoToOtherAntiBanBtn" type="button" data-go-antiban-settings data-i18n="other.goToAntiBanBtn">前往「其他」页修改</button>
           </div>
           <section class="acc-toolbar-card" aria-label="账号管理顶部操作">
             <div class="acc-toolbar-actions">
@@ -1059,21 +1069,21 @@
 
         <!-- 其他面板：紧凑设置项 -->
         <div class="monitor-tab-panel monitor-other-panel" id="panelOther" data-subnav-panel="other" aria-label="其他设置" data-i18n-aria="other.ariaLabel" hidden>
-          <!-- 选项零（顶部）：免 TUN 代理（仅在防封模式「禁中高危 / 极致防封」下禁用） -->
-          <section class="other-card is-proxy-active" id="otherProxyCard" aria-label="免 TUN 独立代理" data-i18n-aria="other.proxyAriaLabel">
+          <!-- 选项零（顶部）：免 TUN 代理（在防封模式「禁中高危 / 极致防封」下禁用） -->
+          <section class="other-card is-disabled is-antiban-locked" id="otherProxyCard" aria-label="免 TUN 独立代理" data-i18n-aria="other.proxyAriaLabel">
             <div class="other-card-head">
               <div class="other-card-title-group">
                 <span class="other-card-title" data-i18n="other.proxyTitle">免 TUN 代理</span>
                 <span class="other-card-sub" data-i18n="other.proxySub">独立代理 Antigravity，无需开启全局 TUN</span>
               </div>
               <div class="other-card-controls">
-                <span class="other-status-pill is-on" id="otherProxyBadge" data-i18n="other.proxyBadgeOn">已开启</span>
+                <span class="other-status-pill is-off" id="otherProxyBadge" data-i18n="other.antiBanLockedBadge">防封禁用</span>
                 <label class="other-switch">
                   <input
                     type="checkbox"
                     id="otherProxyToggle"
-                    checked
-                    aria-checked="true"
+                    disabled
+                    aria-checked="false"
                     aria-label="开启或关闭免 TUN 代理"
                     data-i18n-aria="other.proxyToggleAria"
                   />
@@ -1082,7 +1092,7 @@
               </div>
             </div>
 
-            <div class="other-proxy-body" id="otherProxyBody">
+            <div class="other-proxy-body" id="otherProxyBody" hidden>
               <div class="other-proxy-input-row">
                 <input
                   class="other-cmd-input other-proxy-input"
@@ -1107,15 +1117,15 @@
             </div>
           </section>
 
-          <!-- 选项零-B：防封模式（默认「仅禁高危」，可自由选择四档风险级别） -->
-          <section class="other-card is-antiban-active" id="otherAntiBanCard" data-antiban-level="high" aria-label="防封模式" data-i18n-aria="other.antiBanAriaLabel">
+          <!-- 选项零-B：防封模式（默认「禁中高危」，降级或关闭需弹窗确认风险条款） -->
+          <section class="other-card is-antiban-active" id="otherAntiBanCard" data-antiban-level="medium" aria-label="防封模式" data-i18n-aria="other.antiBanAriaLabel">
             <div class="other-card-head">
               <div class="other-card-title-group">
                 <span class="other-card-title" data-i18n="other.antiBanTitle">防封模式</span>
                 <span class="other-card-sub" data-i18n="other.antiBanSub">禁用多账号切号、宿主注入、独立代理与主动额度轮询</span>
               </div>
               <div class="other-card-controls">
-                <span class="other-status-pill is-warn" id="otherAntiBanBadge" data-i18n="other.antiBanLevelHigh">仅禁高危</span>
+                <span class="other-status-pill is-warn" id="otherAntiBanBadge" data-i18n="other.antiBanLevelMedium">禁中高危</span>
                 <label class="other-switch">
                   <input
                     type="checkbox"
@@ -1140,20 +1150,20 @@
                 data-i18n-aria="other.antiBanLevelAria"
               >
                 <button class="filter-tab" type="button" role="tab" data-antiban-level="off" aria-selected="false" data-i18n="other.antiBanLevelOff">关闭</button>
-                <button class="filter-tab is-active" type="button" role="tab" data-antiban-level="high" aria-selected="true" data-i18n="other.antiBanLevelHigh">仅禁高危</button>
-                <button class="filter-tab" type="button" role="tab" data-antiban-level="medium" aria-selected="false" data-i18n="other.antiBanLevelMedium">禁中高危</button>
+                <button class="filter-tab" type="button" role="tab" data-antiban-level="high" aria-selected="false" data-i18n="other.antiBanLevelHigh">仅禁高危</button>
+                <button class="filter-tab is-active" type="button" role="tab" data-antiban-level="medium" aria-selected="true" data-i18n="other.antiBanLevelMedium">禁中高危</button>
                 <button class="filter-tab" type="button" role="tab" data-antiban-level="strict" aria-selected="false" data-i18n="other.antiBanLevelStrict">极致防封</button>
               </div>
             </div>
 
             <div class="other-antiban-tags">
               <span class="other-antiban-tag is-blocked" data-antiban-tag="accounts" data-i18n="other.antiBanTagAccounts">多账号 OAuth/切号</span>
-              <span class="other-antiban-tag" data-antiban-tag="hostInject" data-i18n="other.antiBanTagHostInject">app.asar/CDP 注入</span>
-              <span class="other-antiban-tag" data-antiban-tag="proxy" data-i18n="other.antiBanTagProxy">免 TUN 代理</span>
+              <span class="other-antiban-tag is-blocked" data-antiban-tag="hostInject" data-i18n="other.antiBanTagHostInject">app.asar/CDP 注入</span>
+              <span class="other-antiban-tag is-blocked" data-antiban-tag="proxy" data-i18n="other.antiBanTagProxy">免 TUN 代理</span>
               <span class="other-antiban-tag" data-antiban-tag="quotaRpc" data-i18n="other.antiBanTagQuotaRpc">主动额度 RPC</span>
             </div>
-            <div class="other-antiban-note" id="otherAntiBanNote" data-i18n="other.antiBanNoteHigh">
-              仅禁高危：已灰显禁用多账号 OAuth/切号，保留原生壁纸、状态栏、免 TUN 代理与本机额度。
+            <div class="other-antiban-note" id="otherAntiBanNote" data-i18n="other.antiBanNoteMedium">
+              禁中高危：已禁多账号、宿主注入与免 TUN 代理，自动还原原版 app.asar 并切至贴背透明/旧版浮窗，保留本机官方额度。
             </div>
           </section>
 
@@ -2163,6 +2173,63 @@
           <button class="modal-confirm-btn" type="button" data-memory-close data-i18n="common.close">关闭</button>
         </div>
       </div>
+    </div>
+
+    <!-- 防封降级 / 关闭风险与服务条款确认弹窗 -->
+    <div class="modal-overlay antiban-confirm-overlay" id="antiBanConfirmModal" hidden role="dialog" aria-modal="true" aria-labelledby="antiBanConfirmTitle">
+      <div class="modal-backdrop" data-antiban-confirm-close></div>
+      <div class="modal-dialog antiban-confirm-dialog">
+        <div class="modal-header antiban-confirm-header">
+          <div class="antiban-confirm-title-wrap">
+            <span class="antiban-confirm-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                <path d="M8 1.6 14.3 13H1.7L8 1.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+                <path d="M8 5.6v3.6M8 11.2h.01" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <h3 class="modal-title" id="antiBanConfirmTitle" data-i18n="other.antiBanConfirmTitle">风险与服务条款确认</h3>
+          </div>
+          <button class="modal-close-btn" type="button" data-antiban-confirm-close aria-label="关闭" data-i18n-aria="common.close">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body antiban-confirm-body">
+          <div class="antiban-confirm-transition" id="antiBanConfirmTransition"></div>
+          <p class="antiban-confirm-lead" id="antiBanConfirmLead"></p>
+          <div class="antiban-clause-list" id="antiBanConfirmClauses" role="list"></div>
+          <a
+            class="antiban-tos-link"
+            id="antiBanConfirmTosLink"
+            href="https://antigravity.google/terms/"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-i18n="other.antiBanTosLink"
+          >
+            查看 Google Antigravity 官方服务条款 ↗
+          </a>
+          <div class="antiban-disclaimer-box">
+            <strong class="antiban-disclaimer-title" id="antiBanConfirmDisclaimerTitle" data-i18n="other.antiBanDisclaimerTitle">免责声明</strong>
+            <p class="antiban-disclaimer-text" id="antiBanConfirmDisclaimerText" data-i18n="other.antiBanDisclaimerText">
+              本插件默认以零侵入「禁中高危」运行。主动调低或关闭防封模式属于你的自主知情选择，可能触发 Antigravity 访问受限或暂停（依官方条款仅限 Antigravity 访问且提供申诉通道，不影响 Google 主账号）。由此产生的一切账号受限、功能异常或数据损失均由使用者自行承担，插件作者及开源贡献者不承担任何直接或间接责任。
+            </p>
+          </div>
+        </div>
+        <div class="modal-footer antiban-confirm-footer">
+          <button class="acc-cancel-btn" id="antiBanConfirmCancelBtn" type="button" data-antiban-confirm-close data-i18n="other.antiBanConfirmCancel">取消</button>
+          <button class="antiban-confirm-danger-btn" id="antiBanConfirmOkBtn" type="button" data-i18n="other.antiBanConfirmOk">已知晓风险，确认切换</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 防封锁定选项悬停小浮窗 -->
+    <div class="antiban-lock-tooltip" id="antiBanLockTooltip" role="tooltip" hidden>
+      <div class="antiban-lock-tooltip-head">
+        <span class="antiban-lock-tooltip-dot" aria-hidden="true"></span>
+        <span class="antiban-lock-tooltip-title" id="antiBanLockTooltipTitle" data-i18n="other.antiBanLockTipTitle">防封模式已锁定</span>
+      </div>
+      <p class="antiban-lock-tooltip-text" id="antiBanLockTooltipText"></p>
     </div>
 
     <!-- 全局轻提示 -->

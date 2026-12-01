@@ -11146,3 +11146,281 @@ button.is-antiban-disabled:disabled {
 body.is-antiban-accounts-locked .subnav-tab[data-subnav="accounts"] {
   opacity: 0.56;
 }
+
+.antiban-banner-action-btn {
+  flex-shrink: 0;
+  align-self: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent-teal) 56%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-teal) 18%, var(--bg-control));
+  color: var(--text-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.antiban-banner-action-btn:hover,
+.antiban-banner-action-btn:focus-visible {
+  background: color-mix(in srgb, var(--accent-teal) 30%, var(--bg-control));
+  border-color: var(--accent-teal);
+  outline: none;
+}
+
+.antiban-accounts-gate {
+  align-items: center;
+  gap: 10px;
+  padding: 12px 13px;
+  border-color: color-mix(in srgb, var(--accent-amber) 54%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-amber) 13%, var(--bg-surface));
+}
+
+.antiban-accounts-gate-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-amber);
+  background: color-mix(in srgb, var(--accent-amber) 18%, var(--bg-control));
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 42%, var(--border-subtle));
+}
+
+.antiban-accounts-gate-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.antiban-accounts-gate-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  line-height: 1.35;
+}
+
+.antiban-accounts-gate .antiban-banner-action-btn {
+  border-color: color-mix(in srgb, var(--accent-amber) 58%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-amber) 20%, var(--bg-control));
+}
+
+.antiban-accounts-gate .antiban-banner-action-btn:hover,
+.antiban-accounts-gate .antiban-banner-action-btn:focus-visible {
+  background: color-mix(in srgb, var(--accent-amber) 32%, var(--bg-control));
+  border-color: var(--accent-amber);
+}
+
+.other-card.is-antiban-focus-pulse {
+  border-color: var(--accent-amber);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-amber) 34%, transparent);
+}
+
+/* ========== 防封降级风险条款确认弹窗 ========== */
+.antiban-confirm-dialog {
+  width: min(440px, calc(100vw - 24px));
+  max-height: calc(100vh - 36px);
+  display: flex;
+  flex-direction: column;
+}
+
+.antiban-confirm-header {
+  border-bottom: 1px solid color-mix(in srgb, var(--accent-amber) 30%, var(--border-subtle));
+}
+
+.antiban-confirm-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.antiban-confirm-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-amber);
+  background: color-mix(in srgb, var(--accent-amber) 16%, var(--bg-control));
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 38%, var(--border-subtle));
+}
+
+.antiban-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.antiban-confirm-transition {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-amber);
+  background: color-mix(in srgb, var(--accent-amber) 14%, var(--bg-control));
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 40%, var(--border-subtle));
+}
+
+.antiban-confirm-lead {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.antiban-clause-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.antiban-clause-item {
+  padding: 8px 10px;
+  border-radius: calc(var(--ui-radius) - 2px);
+  border: 1px solid color-mix(in srgb, var(--accent-coral) 38%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-coral) 8%, var(--bg-control));
+}
+
+.antiban-clause-item.is-low-risk {
+  border-color: color-mix(in srgb, var(--accent-amber) 38%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-amber) 8%, var(--bg-control));
+}
+
+.antiban-clause-title {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  margin-bottom: 3px;
+}
+
+.antiban-clause-desc {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.antiban-tos-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-blue);
+  text-decoration: none;
+}
+
+.antiban-tos-link:hover {
+  text-decoration: underline;
+}
+
+.antiban-disclaimer-box {
+  padding: 9px 10px;
+  border-radius: calc(var(--ui-radius) - 2px);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-elevated) 82%, var(--bg-canvas));
+}
+
+.antiban-disclaimer-title {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-strong);
+  margin-bottom: 3px;
+}
+
+.antiban-disclaimer-text {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.antiban-confirm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.antiban-confirm-danger-btn {
+  padding: 6px 12px;
+  border-radius: calc(var(--ui-radius) - 2px);
+  border: 1px solid color-mix(in srgb, var(--accent-coral) 62%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-coral) 24%, var(--bg-control));
+  color: var(--text-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.antiban-confirm-danger-btn:hover,
+.antiban-confirm-danger-btn:focus-visible {
+  background: color-mix(in srgb, var(--accent-coral) 38%, var(--bg-control));
+  border-color: var(--accent-coral);
+  outline: none;
+}
+
+/* ========== 防封锁定灰显选项悬停小浮窗 ========== */
+.antiban-lock-tooltip {
+  position: fixed;
+  z-index: 9600;
+  max-width: 248px;
+  padding: 8px 10px;
+  border-radius: calc(var(--ui-radius) - 1px);
+  border: 1px solid color-mix(in srgb, var(--accent-amber) 48%, var(--border-subtle));
+  background: color-mix(in srgb, var(--bg-elevated) 96%, var(--bg-canvas));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+  pointer-events: none;
+}
+
+.antiban-lock-tooltip[hidden] {
+  display: none !important;
+}
+
+.antiban-lock-tooltip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.antiban-lock-tooltip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent-amber);
+}
+
+.antiban-lock-tooltip-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-strong);
+  line-height: 1.3;
+}
+
+.antiban-lock-tooltip-text {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+}

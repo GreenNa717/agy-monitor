@@ -148,7 +148,7 @@ function clonePalette(p) {
 }
 
 export const ANTI_BAN_LEVELS = Object.freeze(['off', 'high', 'medium', 'strict']);
-export const DEFAULT_ANTI_BAN_LEVEL = 'high';
+export const DEFAULT_ANTI_BAN_LEVEL = 'medium';
 
 export function normalizeAntiBanLevel(raw, legacyAntiBanMode = undefined) {
   if (typeof raw === 'string') {
@@ -197,7 +197,7 @@ function defaultPrefs() {
     antiBanProfiles: {},
     liteMode: false,
     boost: { ...DEFAULT_BOOST_CONFIG },
-    proxy: { ...DEFAULT_PROXY_CONFIG },
+    proxy: { ...DEFAULT_PROXY_CONFIG, enabled: false },
     memoryGuard: {
       autoTrimEnabled: true,
       thresholdMb: 1800,
@@ -262,10 +262,10 @@ function defaultThemesState() {
     syncGlobal: true,
     backdropEnabled: true,
     hudEnabled: true,
-    hudInjectionMode: 'asar',
-    hudAutoReinject: true,
+    hudInjectionMode: 'uia',
+    hudAutoReinject: false,
     zeroUiaMode: false,
-    hostThemeMode: 'inject',
+    hostThemeMode: 'backdrop',
     cdpPort: 9229,
     hostBlendPct: 25,
     activeWallpaperId: 'wp-1',
@@ -601,9 +601,17 @@ export function createStorage(paths) {
       };
     }
 
+    const resolvedAntiBanLevel = normalizeAntiBanLevel(
+      raw.antiBanLevel,
+      typeof raw.antiBanMode === 'boolean' ? raw.antiBanMode : undefined,
+    );
     const boost = normalizeBoostConfig(raw.boost);
 
-    const proxy = normalizeProxyConfig(raw.proxy);
+    const rawProxy =
+      raw.proxy && typeof raw.proxy === 'object'
+        ? raw.proxy
+        : { ...DEFAULT_PROXY_CONFIG, enabled: !getAntiBanPolicy(resolvedAntiBanLevel).blockProxy };
+    const proxy = normalizeProxyConfig(rawProxy);
 
     const rawGuard = raw.memoryGuard && typeof raw.memoryGuard === 'object' ? raw.memoryGuard : {};
     const memoryGuard = {
@@ -633,15 +641,8 @@ export function createStorage(paths) {
         typeof raw.quotaQueryEnabled === 'boolean'
           ? raw.quotaQueryEnabled
           : base.quotaQueryEnabled,
-      antiBanLevel: normalizeAntiBanLevel(
-        raw.antiBanLevel,
-        typeof raw.antiBanMode === 'boolean' ? raw.antiBanMode : undefined,
-      ),
-      antiBanMode:
-        normalizeAntiBanLevel(
-          raw.antiBanLevel,
-          typeof raw.antiBanMode === 'boolean' ? raw.antiBanMode : undefined,
-        ) !== 'off',
+      antiBanLevel: resolvedAntiBanLevel,
+      antiBanMode: resolvedAntiBanLevel !== 'off',
       antiBanProfiles: normalizeAntiBanProfiles(raw.antiBanProfiles),
       liteMode:
         typeof raw.liteMode === 'boolean'

@@ -84,15 +84,43 @@ test('anti-ban mode: toggles safely, migrates to zero-invasive modes, restores s
     fs.mkdirSync(path.dirname(paths.nativeWallpaperCssFile), { recursive: true });
     fs.writeFileSync(paths.nativeWallpaperCssFile, 'body { background: red; }', 'utf8');
 
-    // Default prefs must start with antiBanLevel='high' (blocking high-risk multi-account only, preserving user theme/HUD/proxy)
+    // Default prefs must start with antiBanLevel='medium' (zero-invasive: blocking accounts, host injection & proxy out of the box)
     const initPrefs = await storage.getPrefs();
-    assert.equal(initPrefs.antiBanLevel, 'high');
+    assert.equal(initPrefs.antiBanLevel, 'medium');
     assert.equal(initPrefs.antiBanMode, true);
-    assert.equal(initPrefs.proxy.enabled, true);
+    assert.equal(initPrefs.proxy.enabled, false);
     const initThemes = await storage.getThemes();
-    assert.equal(initThemes.hostThemeMode, 'inject');
-    assert.equal(initThemes.hudInjectionMode, 'asar');
-    assert.equal(initThemes.hudAutoReinject, true);
+    assert.equal(initThemes.hostThemeMode, 'backdrop');
+    assert.equal(initThemes.hudInjectionMode, 'uia');
+    assert.equal(initThemes.hudAutoReinject, false);
+
+    // Existing persisted user preferences (e.g. antiBanLevel='off' + inject/asar) must NEVER be overwritten by new defaults
+    const existingDir = path.join(tmpDir, 'existing-user');
+    const existingPaths = resolvePaths({
+      appDataDir: path.join(existingDir, 'appdata'),
+      geminiConfigDir: path.join(existingDir, 'config'),
+      hostAsarPath: asarPath,
+    });
+    fs.mkdirSync(path.dirname(existingPaths.userPrefsFile), { recursive: true });
+    fs.writeFileSync(
+      existingPaths.userPrefsFile,
+      JSON.stringify({ antiBanLevel: 'off', antiBanMode: false, proxy: { enabled: true, url: 'http://127.0.0.1:7897' } }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      existingPaths.themesFile,
+      JSON.stringify({ hostThemeMode: 'inject', hudInjectionMode: 'asar', hudAutoReinject: true }),
+      'utf8',
+    );
+    const existingStorage = createStorage(existingPaths);
+    const preservedPrefs = await existingStorage.getPrefs();
+    const preservedThemes = await existingStorage.getThemes();
+    assert.equal(preservedPrefs.antiBanLevel, 'off');
+    assert.equal(preservedPrefs.antiBanMode, false);
+    assert.equal(preservedPrefs.proxy.enabled, true);
+    assert.equal(preservedThemes.hostThemeMode, 'inject');
+    assert.equal(preservedThemes.hudInjectionMode, 'asar');
+    assert.equal(preservedThemes.hudAutoReinject, true);
 
     const routes = createMonitorHandlers({ paths, storage });
     const postAntiBan = routes.get('POST /api/preferences/anti-ban');
@@ -581,6 +609,13 @@ test('anti-ban mode: frontend DOM elements and compiled bundle wire Anti-Ban swi
   assert.ok(html.includes('data-antiban-level="strict"'));
   assert.ok(html.includes('id="themeAntiBanBanner"'));
   assert.ok(html.includes('id="accAntiBanBanner"'));
+  assert.ok(html.includes('关闭防封模式才可使用'));
+  assert.ok(html.includes('id="accGoToOtherAntiBanBtn"'));
+  assert.ok(html.includes('id="antiBanConfirmModal"'));
+  assert.ok(html.includes('id="antiBanConfirmOkBtn"'));
+  assert.ok(html.includes('id="antiBanConfirmCancelBtn"'));
+  assert.ok(html.includes('https://antigravity.google/terms/'));
+  assert.ok(html.includes('id="antiBanLockTooltip"'));
 
   const bundle = await buildFrontendBundle(frontendDir);
   assert.doesNotThrow(() => new vm.Script(bundle, { filename: 'bundle.js' }));
@@ -588,6 +623,8 @@ test('anti-ban mode: frontend DOM elements and compiled bundle wire Anti-Ban swi
   assert.match(bundle, /setAntiBanLevel/);
   assert.match(bundle, /setAntiBanMode/);
   assert.match(bundle, /is-antiban-locked/);
+  assert.match(bundle, /antiBanConfirmModal/);
+  assert.match(bundle, /data-antiban-lock-tip/);
 });
 
 test('sidecar lifecycle: owner LS watchdog detects dead loopback LS and leader lease prevents multi-sidecar races', async () => {
