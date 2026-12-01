@@ -13,6 +13,16 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.4.0",
+    date: "2026-12-01",
+    title: "上下文优化全套实证降耗、AGY 宿主深度内存瘦身与左侧中文时间统一",
+    items: [
+      "【上下文优化】增强页首位新增 **「上下文优化」**（默认开启）：`boost_run_checks` 全绿压成 2–3 行统计、报错仅留堆栈与日志指针；`boost_read_delta` 支持文件级子区间未变更跳过与改后差量返回；`boost_batch_search` 新增 `git diff`/多文件搜索 **语义提纯 + 骨架清单 + ≤7.2KB 防落盘直给**；`boost_context_ledger` 机械钉死「已改/已测/未核实边界」防压缩幻觉，并给自家进度钩子瘦身 ~60% + 同轮去重。132 轮真实长会话回放：**单窗净省约 226KB（88K–90K tokens，动态上下文降 26%–27%）**，详情弹窗内置实测表图。",
+      "【宿主瘦身】内存弹窗新增 **「AGY 宿主深度瘦身」**：支持启动期硬控 Go `language_server`（`GOMEMLIMIT` + `GOGC`）、Chromium GPU 纹理上限与 Electron V8 老生代上限；点击「立即优化」同步向主进程发送真回收信号（清理 HTTP/代码缓存、后台标签节流与 GC），并保留**防封 `medium`/`strict` 零侵入 PowerShell Go 环境变量一键复制**及 Top 进程提交内存透视。",
+      "【中文时间】统一左侧项目活跃角标、宿主侧栏原生短时间（热升至 `2.1.0`）与会话中心相对时间为清晰中文（`刚刚 / X分钟 / X小时 / X天 / X个月 / X年`），彻底消除“大几十 `d`”与 `2mo` 混用并加宽悬停留白防遮挡。",
+    ],
+  },
+  {
     version: "1.3.9",
     date: "2026-12-01",
     title: "Gemini 网络优化、三轮异常值剔除体检与独立 AI 组分流",

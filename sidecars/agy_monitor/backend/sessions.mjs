@@ -55,12 +55,19 @@ export function extractWorkspaceLabel(rawUris) {
 export function formatAgoText(modifiedMs, nowMs = Date.now()) {
   if (!modifiedMs || modifiedMs <= 0) return '';
   const diff = Math.max(0, nowMs - modifiedMs);
-  const mins = Math.max(1, Math.floor(diff / 60_000));
-  if (mins < 60) return `${mins}m`;
+  if (diff < 60_000) return '刚刚';
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 60) return `${mins}分钟`;
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
+  if (hours < 24) return `${hours}小时`;
   const days = Math.floor(hours / 24);
-  return `${days}d`;
+  if (days < 30) return `${days}天`;
+  if (days < 365) {
+    const months = Math.max(1, Math.min(11, Math.floor(days / 30)));
+    return `${months}个月`;
+  }
+  const years = Math.max(1, Math.floor(days / 365));
+  return `${years}年`;
 }
 
 function openSummariesReadOnly(summariesDbPath) {

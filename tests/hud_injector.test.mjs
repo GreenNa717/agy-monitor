@@ -1373,7 +1373,7 @@ test('sidebar project last-active age badge: aggregates unarchived workspace tim
   assert.match(rendererSrc, /\[data-testid="project-header-container"\]\[data-agy-has-project-ago="1"\] > \.agy-project-last-ago/);
   assert.match(rendererSrc, /right:\s*10px\s*!important/);
   assert.match(rendererSrc, /right:\s*60px\s*!important/);
-  assert.match(rendererSrc, /padding-right:\s*96px\s*!important/);
+  assert.match(rendererSrc, /padding-right:\s*108px\s*!important/);
   assert.match(rendererSrc, /data-age-tier="stale"/);
   assert.match(rendererSrc, /data-age-tier="dormant"/);
   assert.match(rendererSrc, /cleanupProjectAgoBadges/);

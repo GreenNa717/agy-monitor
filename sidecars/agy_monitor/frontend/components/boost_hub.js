@@ -16,6 +16,18 @@
 export const BOOST_ITEMS = Object.freeze([
   // ── 建议开启（默认开启 · 按实际作用降序）──
   Object.freeze({
+    key: "contextOpt",
+    tier: "recommended",
+    defaultEnabled: true,
+    title: "上下文优化",
+    shortDesc: "跑测极简过滤、读文件返差量、实证账本防幻觉",
+    intro:
+      "聚焦削减输入 Token 与防压缩幻觉：跑测全绿压成 3 行、报错仅留堆栈与日志指针；同文件重读返差量、搜索语义提纯防落盘；实证账本钉死未核实边界，进度钩子瘦身去重。",
+    imageAssetId: "context-benchmark",
+    imageAlt: "上下文优化实测收益：132 轮真实长会话净砍约 226KB（88K–90K tokens），排除系统底噪后净省 26%–27%",
+    imageCaption: "实测回放（132 轮真实开发长窗）：净省约 226KB（88K–90K tokens），动态上下文降 26%–27%，点击可放大",
+  }),
+  Object.freeze({
     key: "sessionHandoff",
     tier: "recommended",
     defaultEnabled: true,
@@ -102,6 +114,7 @@ export const BOOST_ITEMS = Object.freeze([
 
 const BOOST_ITEM_BY_KEY = new Map(BOOST_ITEMS.map((item) => [item.key, item]));
 const PREFIX_SENSITIVE_BOOST_KEYS = new Set([
+  "contextOpt",
   "batchOps",
   "ttftBoost",
   "auditSaver",

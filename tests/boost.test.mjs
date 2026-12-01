@@ -34,9 +34,17 @@ import {
   runApplyEdits,
   runBatchSearch,
   runChecks,
+  runContextLedger,
   runOptimizeAndReadImages,
   runOptimizeMedia,
+  runReadDelta,
+  resetReadDeltaCache,
+  summarizeCheckOutput,
+  distillGitDiffOutput,
+  distillSearchHitLines,
+  formatSearchHitLine,
 } from '../sidecars/agy_monitor/backend/boost_tools.mjs';
+import { evaluateMasteryHook } from '../hooks/mastery_summary_hook.mjs';
 import {
   createQuotaAutoResumeWatcher,
   extractResetAtMsFromErrorText,
@@ -87,6 +95,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
 
   assert.deepEqual(BOOST_KEYS, [...RECOMMENDED_BOOST_KEYS, ...OPTIONAL_BOOST_KEYS]);
   assert.deepEqual(RECOMMENDED_BOOST_KEYS, [
+    'contextOpt',
     'sessionHandoff',
     'ttftBoost',
     'batchOps',
@@ -101,6 +110,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
 
   const initialPrefs = await routes.get('GET /api/preferences')({});
   assert.deepEqual(initialPrefs.boost, {
+    contextOpt: true,
     sessionHandoff: true,
     ttftBoost: true,
     batchOps: true,
@@ -115,6 +125,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   assert.deepEqual(
     normalizeBoostConfig({ batchOps: true, compactOutput: true, outlineFirst: true, ttftBoost: false }),
     {
+      contextOpt: false,
       batchOps: true,
       ttftBoost: false,
       auditSaver: false,
@@ -147,6 +158,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   const oneOn = await routes.get('POST /api/preferences/boost')({ batchOps: true });
   assert.equal(oneOn.ok, true);
   assert.deepEqual(oneOn.boost, {
+    contextOpt: false,
     batchOps: true,
     ttftBoost: false,
     auditSaver: false,
@@ -161,6 +173,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   assert.match(rulesText, /boost_batch_search/);
   assert.doesNotMatch(rulesText, /boost_quick_outline/);
   assert.doesNotMatch(rulesText, /boost_compact_run/);
+  assert.doesNotMatch(rulesText, /boost_read_delta/);
   assert.doesNotMatch(rulesText, /boost_read_image/);
   assert.doesNotMatch(rulesText, /boost_compress_media/);
   assert.doesNotMatch(rulesText, /boost_audit_status/);
@@ -173,6 +186,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   assert.equal(allOn.ok, true);
   assert.equal(allOn.hooksSynced, true);
   assert.deepEqual(allOn.boost, {
+    contextOpt: true,
     batchOps: true,
     ttftBoost: true,
     auditSaver: true,
@@ -184,6 +198,8 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   });
   rulesText = fs.readFileSync(paths.rulesFile, 'utf8');
   assert.match(rulesText, /boost_batch_search/);
+  assert.match(rulesText, /boost_read_delta/);
+  assert.match(rulesText, /boost_context_ledger/);
   assert.doesNotMatch(rulesText, /boost_quick_outline/);
   assert.doesNotMatch(rulesText, /boost_compact_run/);
   assert.match(rulesText, /boost_read_image/);
@@ -201,6 +217,7 @@ test('boost preferences default recommended ON + optional OFF, support single + 
   const allOff = await routes.get('POST /api/preferences/boost')({ all: false });
   assert.equal(allOff.ok, true);
   assert.deepEqual(allOff.boost, {
+    contextOpt: false,
     batchOps: false,
     ttftBoost: false,
     auditSaver: false,
@@ -378,10 +395,18 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
     ['boost_read_session'],
   );
 
-  // Enable all MCP-backed features -> exposes all 7 active tools
-  flags = { batchOps: true, ttftBoost: true, auditSaver: true, sessionHandoff: true };
+  // Enable only contextOpt -> exposes boost_run_checks, boost_read_delta, boost_context_ledger
+  flags = { contextOpt: true, batchOps: false, ttftBoost: false, auditSaver: false, sessionHandoff: false };
+  list = await dispatch({ jsonrpc: '2.0', id: 34, method: 'tools/list' });
+  assert.deepEqual(
+    list.result.tools.map((x) => x.name),
+    ['boost_run_checks', 'boost_read_delta', 'boost_context_ledger'],
+  );
+
+  // Enable all MCP-backed features -> exposes all 9 active tools
+  flags = { contextOpt: true, batchOps: true, ttftBoost: true, auditSaver: true, sessionHandoff: true };
   list = await dispatch({ jsonrpc: '2.0', id: 4, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 7);
+  assert.equal(list.result.tools.length, 9);
 
   // Real stdio subprocess initialize + tools/list
   const stdout = await new Promise((resolve, reject) => {
@@ -416,6 +441,8 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
       'boost_batch_search',
       'boost_apply_edits',
       'boost_run_checks',
+      'boost_read_delta',
+      'boost_context_ledger',
       'boost_read_image',
       'boost_compress_media',
       'boost_read_session',
@@ -484,7 +511,7 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
 test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, bulk toggles, hover preview -> click fullscreen modal', async () => {
   // 1. Copy constraints, descending order, tier split & HTML/bundle integrity
   assert.equal(BOOST_ITEMS.length, BOOST_KEYS.length);
-  assert.equal(BOOST_ITEMS.length, 8);
+  assert.equal(BOOST_ITEMS.length, 9);
   assert.deepEqual(BOOST_ITEMS.map((item) => item.key), BOOST_KEYS);
   assert.deepEqual(
     BOOST_ITEMS.filter((item) => item.tier === 'recommended').map((item) => item.key),
@@ -719,8 +746,8 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
     const hub = createBoostHub({ apiFetch });
     const infoByKey = (key) => infoBtns.find((b) => b.getAttribute('data-boost-info') === key);
 
-    // Initial state: 5 recommended ON, 3 optional OFF
-    assert.equal(elements.get('boostCountBadge').textContent, '5/8');
+    // Initial state: 6 recommended ON, 3 optional OFF
+    assert.equal(elements.get('boostCountBadge').textContent, '6/9');
     assert.equal(elements.get('boostDisableAllBtn').disabled, false);
     assert.equal(elements.get('boostEnableAllBtn').disabled, false);
     for (const toggle of toggles) {
@@ -744,6 +771,19 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
     assert.ok(elements.get('boostDetailText').textContent.length <= 100);
 
     // Escape closes fullscreen modal
+    for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape' });
+    assert.equal(elements.get('boostDetailModal').hidden, true);
+
+    // contextOpt hover + fullscreen modal display benchmark image
+    infoByKey('contextOpt').dispatch('mouseenter');
+    assert.equal(elements.get('boostHoverCard').hidden, false);
+    assert.equal(elements.get('boostHoverMedia').hidden, false);
+    assert.match(elements.get('boostHoverImg').src, /\/api\/asset\?kind=boost&id=context-benchmark$/);
+    infoByKey('contextOpt').dispatch('click');
+    assert.equal(elements.get('boostDetailModal').hidden, false);
+    assert.equal(elements.get('boostDetailTitle').textContent, '上下文优化');
+    assert.equal(elements.get('boostDetailMedia').hidden, false);
+    assert.match(elements.get('boostDetailImg').src, /\/api\/asset\?kind=boost&id=context-benchmark$/);
     for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape' });
     assert.equal(elements.get('boostDetailModal').hidden, true);
 
@@ -823,13 +863,13 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, b
     elements.get('boostEnableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: true });
-    assert.equal(elements.get('boostCountBadge').textContent, '8/8');
+    assert.equal(elements.get('boostCountBadge').textContent, '9/9');
     assert.equal(toggles.every((t) => t.checked === true), true);
 
     elements.get('boostDisableAllBtn').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.deepEqual(sent.at(-1), { all: false });
-    assert.equal(elements.get('boostCountBadge').textContent, '0/8');
+    assert.equal(elements.get('boostCountBadge').textContent, '0/9');
     assert.equal(toggles.every((t) => t.checked === false), true);
 
     hub.destroy();
@@ -1886,4 +1926,204 @@ test('Gemini efficiency pack: outline search, subagent downgrade rule, thinking_
   assert.match(modDigest.text, /已收尾\/折叠模块/);
   assert.match(modDigest.text, /desktop_pet/);
   assert.match(modDigest.text, /cache_guard/);
+});
+
+test('contextOpt: smart check filter, delta file reader, empirical anti-hallucination ledger, and slim mastery hook', async (t) => {
+  const { root, paths } = makeTempPaths(t);
+  resetReadDeltaCache();
+  const cacheDir = path.join(paths.pluginDataDir, 'check_logs_cache');
+
+  // 1. Smart check output filter: passing suite collapses 150 ✔ lines into 2-line summary + log pointer
+  const verbosePass = [
+    '> agy-monitor@1.3.9 test',
+    ...Array.from({ length: 150 }, (_, i) => `✔ test case #${i + 1} passed cleanly (12.3ms)`),
+    'ℹ tests 150',
+    'ℹ pass 150',
+    'ℹ fail 0',
+    'ℹ duration_ms 14200',
+  ].join('\n');
+  const passSum = await summarizeCheckOutput(verbosePass, {
+    ok: true,
+    exitCode: 0,
+    durationMs: 14200,
+    label: 'unit',
+    command: 'npm test',
+    cacheDir,
+  });
+  assert.equal(passSum.filtered, true);
+  assert.ok(passSum.outputBytes < 380, `expected tiny pass summary, got ${passSum.outputBytes}B`);
+  assert.match(passSum.text, /150 pass \/ 0 fail/);
+  assert.equal(passSum.text.includes('test case #42'), false);
+  assert.equal(fs.existsSync(passSum.rawLogPath), true);
+
+  // Failing suite drops passing lines and preserves failing stack + raw log pointer
+  const verboseFail = [
+    ...Array.from({ length: 80 }, (_, i) => `✔ passing test #${i + 1} (5ms)`),
+    'ℹ tests 81',
+    'ℹ pass 80',
+    'ℹ fail 1',
+    '✖ failing tests:',
+    'test at tests/demo.test.mjs:42:1',
+    '✖ auth refresh lock failed',
+    '  AssertionError: expected 200 to equal 401',
+  ].join('\n');
+  const failSum = await summarizeCheckOutput(verboseFail, {
+    ok: false,
+    exitCode: 1,
+    durationMs: 3200,
+    label: 'unit',
+    command: 'npm test',
+    cacheDir,
+  });
+  assert.match(failSum.text, /80 pass \/ 1 fail/);
+  assert.match(failSum.text, /AssertionError: expected 200 to equal 401/);
+  assert.equal(failSum.text.includes('passing test #25'), false);
+  assert.equal(fs.existsSync(failSum.rawLogPath), true);
+
+  // 2. Delta file reader: full -> unchanged skip -> line-level diff after minor edit
+  const targetFile = path.join(root, 'sample.js');
+  const origLines = Array.from({ length: 60 }, (_, i) => `export const line_${i + 1} = ${i + 1};`);
+  fs.writeFileSync(targetFile, origLines.join('\n') + '\n', 'utf8');
+
+  const r1 = await runReadDelta({ path: targetFile, cwd: root });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.mode, 'full');
+  assert.match(r1.text, /30: export const line_30 = 30;/);
+
+  const r2 = await runReadDelta({ path: targetFile, cwd: root });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.mode, 'unchanged');
+  assert.ok(r2.savedBytes > 1000);
+  assert.match(r2.text, /未变更 · 跳过全文/);
+
+  // Sub-range of previously read span (L1-L20 inside L1-L60) also hits unchanged cache cleanly!
+  const rSub = await runReadDelta({ path: targetFile, cwd: root, startLine: 1, endLine: 20 });
+  assert.equal(rSub.ok, true);
+  assert.equal(rSub.mode, 'unchanged');
+  assert.match(rSub.text, /L1-L20/);
+
+  origLines[29] = 'export const line_30 = 999;';
+  fs.writeFileSync(targetFile, origLines.join('\n') + '\n', 'utf8');
+  const r3 = await runReadDelta({ path: targetFile, cwd: root });
+  assert.equal(r3.ok, true);
+  assert.equal(r3.mode, 'delta');
+  assert.ok(r3.savedBytes > 800);
+  assert.match(r3.text, /-30: export const line_30 = 30;/);
+  assert.match(r3.text, /\+30: export const line_30 = 999;/);
+  assert.equal(r3.text.includes('export const line_5 = 5;'), false);
+
+  // Inline byte budget prevents disk-spill on huge files
+  const bigFile = path.join(root, 'big.js');
+  fs.writeFileSync(
+    bigFile,
+    Array.from({ length: 300 }, (_, i) => `export const big_line_${i + 1} = "${'x'.repeat(80)}";`).join('\n') + '\n',
+    'utf8',
+  );
+  const rBig = await runReadDelta({ path: bigFile, cwd: root, startLine: 1, endLine: 250, maxBytes: 2048 });
+  assert.equal(rBig.ok, true);
+  assert.equal(rBig.truncatedByBytes, true);
+  assert.ok(rBig.outputBytes < 2500);
+  assert.match(rBig.text, /防落盘截断/);
+
+  // 3. Empirical anti-hallucination ledger: records verified edits + explicit unverified B boundary + seals task
+  const rec = await runContextLedger(
+    {
+      action: 'record',
+      scope: 'demo',
+      task: '实现模块 A 缓存',
+      changed: ['src/a.js L10-L45'],
+      verified: ['npm test -> 150 pass'],
+      unverified: ['未修改模块 B 的并发锁', '未实测 macOS 路径'],
+    },
+    { pluginDataDir: paths.pluginDataDir },
+  );
+  assert.equal(rec.ok, true);
+  assert.match(rec.text, /未修改模块 B 的并发锁/);
+  assert.match(rec.text, /src\/a\.js L10-L45/);
+
+  const sealed = await runContextLedger(
+    { action: 'seal_task', scope: 'demo' },
+    { pluginDataDir: paths.pluginDataDir },
+  );
+  assert.equal(sealed.ok, true);
+  assert.match(sealed.text, /已封存旧任务/);
+  assert.match(sealed.text, /未修改模块 B 的并发锁/);
+
+  // 4. Mastery hook deduplicates identical invocationNum & throttles periodic reminders under contextOpt
+  fs.mkdirSync(paths.pluginDataDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(paths.pluginDataDir, 'mastery_config.json'),
+    JSON.stringify({ enabled: true, source: 'self', frequency: '30s' }),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(paths.pluginDataDir, 'user_prefs.json'),
+    JSON.stringify({ boost: { contextOpt: true } }),
+    'utf8',
+  );
+  const h1 = evaluateMasteryHook(
+    { conversationId: 'conv-opt', invocationNum: 1, lastUserInput: '优化上下文' },
+    { pluginDataDir: paths.pluginDataDir, nowMs: 1_000_000 },
+  );
+  assert.equal(h1.injectSteps?.length, 1);
+  assert.ok(Buffer.byteLength(h1.injectSteps[0].systemMessage.systemMessage, 'utf8') < 220, 'slimmed opening prompt should be <220B');
+
+  // Same invocationNum -> strictly deduplicated
+  const hDup = evaluateMasteryHook(
+    { conversationId: 'conv-opt', invocationNum: 1, lastUserInput: '优化上下文' },
+    { pluginDataDir: paths.pluginDataDir, nowMs: 1_005_000 },
+  );
+  assert.deepEqual(hDup, {});
+
+  // 45s later (< 120s contextOpt floor) -> skipped
+  const h45 = evaluateMasteryHook(
+    { conversationId: 'conv-opt', invocationNum: 2, lastUserInput: '优化上下文' },
+    { pluginDataDir: paths.pluginDataDir, nowMs: 1_045_000 },
+  );
+  assert.deepEqual(h45, {});
+
+  // 125s later (>= 120s contextOpt floor) -> slim periodic prompt fires
+  const h125 = evaluateMasteryHook(
+    { conversationId: 'conv-opt', invocationNum: 3, lastUserInput: '优化上下文' },
+    { pluginDataDir: paths.pluginDataDir, nowMs: 1_125_000 },
+  );
+  assert.equal(h125.injectSteps?.length, 1);
+  assert.ok(Buffer.byteLength(h125.injectSteps[0].systemMessage.systemMessage, 'utf8') < 190);
+
+  // 5. Semantic distillation for git diff & multi-file search (skeleton + fair quota + raw pointer <= 7.2KB)
+  const hugeDiff = [
+    'diff --git a/src/big.js b/src/big.js',
+    'index 111111..222222 100644',
+    '--- a/src/big.js',
+    '+++ b/src/big.js',
+    '@@ -1,120 +1,120 @@',
+    ...Array.from({ length: 120 }, (_, i) => `+export const added_big_${i + 1} = "${'a'.repeat(50)}";`),
+    'diff --git a/src/small.js b/src/small.js',
+    'index 333333..444444 100644',
+    '--- a/src/small.js',
+    '+++ b/src/small.js',
+    '@@ -1,2 +1,2 @@',
+    '-export const flag = false;',
+    '+export const flag = true;',
+  ].join('\n');
+  const distDiff = await distillGitDiffOutput(hugeDiff, { maxBytes: 2200, cacheDir, label: 'diff_test' });
+  assert.equal(distDiff.distilled, true);
+  assert.ok(distDiff.outputBytes <= 2200);
+  assert.match(distDiff.text, /\[变更骨架 · 共 2 文件\].*src\/big\.js\(\+120\/-0\).*src\/small\.js\(\+1\/-1\)/);
+  assert.match(distDiff.text, /\+export const flag = true;/, 'later small file must never be starved by earlier huge file');
+  assert.equal(fs.existsSync(distDiff.rawLogPath), true);
+
+  // Minified single-line hit formatting + fair multi-file hit distillation
+  const miniHit = formatSearchHitLine('dict.json', 1, '{"k":"' + 'z'.repeat(600) + '","target":"hello"}', 'target');
+  assert.match(miniHit, /单行超长/);
+  assert.match(miniHit, /target/);
+  const manyHits = [
+    ...Array.from({ length: 40 }, (_, i) => `src/alpha.js:${i + 1}: const alpha_match_${i} = "${'x'.repeat(60)}";`),
+    'src/beta.js:12: export function betaTarget() { return 42; }',
+  ];
+  const distHits = await distillSearchHitLines(manyHits, { maxBytes: 1200, cacheDir, label: 'hits_test' });
+  assert.equal(distHits.distilled, true);
+  assert.match(distHits.matches[0], /命中骨架 · 共 41 处 \/ 2 文件/);
+  assert.ok(distHits.matches.some((m) => m.includes('src/beta.js:12:')), 'second file hits must survive fair per-file quota');
+  assert.equal(fs.existsSync(distHits.rawLogPath), true);
 });

@@ -18,8 +18,32 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  DEFAULT_SEARCH_INLINE_BYTES,
+  autoRecordLedgerEvent,
+  distillGitDiffOutput,
+  distillSearchHitLines,
+  formatSearchHitLine,
+  resetReadDeltaCache,
+  runContextLedger,
+  runReadDelta,
+  summarizeCheckOutput,
+} from './context_opt.mjs';
+
+export {
+  DEFAULT_SEARCH_INLINE_BYTES,
+  autoRecordLedgerEvent,
+  distillGitDiffOutput,
+  distillSearchHitLines,
+  formatSearchHitLine,
+  resetReadDeltaCache,
+  runContextLedger,
+  runReadDelta,
+  summarizeCheckOutput,
+};
 
 export const RECOMMENDED_BOOST_KEYS = Object.freeze([
+  'contextOpt',
   'sessionHandoff',
   'ttftBoost',
   'batchOps',
@@ -39,6 +63,7 @@ export const BOOST_KEYS = Object.freeze([
 ]);
 
 export const DEFAULT_BOOST_CONFIG = Object.freeze({
+  contextOpt: true,
   sessionHandoff: true,
   ttftBoost: true,
   batchOps: true,
@@ -101,6 +126,7 @@ export function normalizeBoostConfig(raw) {
     return { ...DEFAULT_BOOST_CONFIG };
   }
   return {
+    contextOpt: raw.contextOpt === true,
     batchOps: raw.batchOps === true,
     ttftBoost: raw.ttftBoost === true,
     auditSaver: raw.auditSaver === true,
@@ -119,7 +145,15 @@ export function hasAnyBoostEnabled(boost) {
 
 export function hasAnyBoostRuleEnabled(boost) {
   const b = normalizeBoostConfig(boost);
-  return b.batchOps || b.ttftBoost || b.auditSaver || b.codeDiscipline || b.nativeFastIo || b.sessionHandoff;
+  return (
+    b.contextOpt ||
+    b.batchOps ||
+    b.ttftBoost ||
+    b.auditSaver ||
+    b.codeDiscipline ||
+    b.nativeFastIo ||
+    b.sessionHandoff
+  );
 }
 
 /**
@@ -405,13 +439,28 @@ export function extractCodeOutline(content, { maxSymbols = 80 } = {}) {
 /**
  * 1A. Batched heterogeneous search (text / regex / glob / fuzzy / read-only git / file outline).
  */
-export async function runBatchSearch({ queries = [], cwd = process.cwd(), compact = false } = {}) {
+export async function runBatchSearch({
+  queries = [],
+  cwd = process.cwd(),
+  compact = false,
+  smartDistill = false,
+  maxBytes: explicitMaxBytes = 0,
+  cacheDir = '',
+} = {}) {
   const list = Array.isArray(queries) ? queries.slice(0, MAX_SEARCH_QUERIES) : [];
   if (list.length === 0) {
     return { ok: false, error: 'queries 数组不能为空' };
   }
   const baseCwd = path.resolve(cwd || process.cwd());
-  const maxBytes = compact ? COMPACT_MAX_BYTES : GENEROUS_MAX_BYTES;
+  const maxBytes =
+    Number(explicitMaxBytes) > 0
+      ? Math.max(512, Math.floor(Number(explicitMaxBytes)))
+      : smartDistill
+        ? DEFAULT_SEARCH_INLINE_BYTES
+        : compact
+          ? COMPACT_MAX_BYTES
+          : GENEROUS_MAX_BYTES;
+  const perQueryBudget = Math.max(900, Math.floor((maxBytes - 200) / Math.max(1, list.length)));
   const fileCache = new Map();
 
   const getFilesForDir = async (targetPath) => {
@@ -473,12 +522,28 @@ export async function runBatchSearch({ queries = [], cwd = process.cwd(), compac
           return { index: idx, type, pattern, ok: false, error: `只允许只读 git 子命令，已拒绝: ${sub || '(empty)'}` };
         }
         const r = await execFileSimple('git', tokens, { cwd: targetDir, timeoutMs: 12000 });
+        const rawOut = stripAnsiAndNoise(r.stdout || r.stderr);
+        if (smartDistill && rawOut) {
+          const dist = await distillGitDiffOutput(rawOut, {
+            maxBytes: perQueryBudget,
+            cacheDir,
+            label: `git_${sub}`,
+          });
+          return {
+            index: idx,
+            type,
+            pattern,
+            ok: r.ok,
+            output: dist.text,
+            rawLogPath: dist.rawLogPath || '',
+          };
+        }
         return {
           index: idx,
           type,
           pattern,
           ok: r.ok,
-          output: stripAnsiAndNoise(r.stdout || r.stderr),
+          output: rawOut,
         };
       }
 
@@ -548,10 +613,22 @@ export async function runBatchSearch({ queries = [], cwd = process.cwd(), compac
               hits.push(rel);
               break;
             }
-            hits.push(`${rel}:${ln + 1}: ${lines[ln].trim().slice(0, 180)}`);
+            hits.push(
+              smartDistill
+                ? formatSearchHitLine(rel, ln + 1, lines[ln], type === 'text' ? pattern : '')
+                : `${rel}:${ln + 1}: ${lines[ln].trim().slice(0, 180)}`,
+            );
             if (hits.length >= limit) break;
           }
         }
+      }
+      if (smartDistill && !filesOnly && hits.length > 0) {
+        const dist = await distillSearchHitLines(hits, {
+          maxBytes: perQueryBudget,
+          cacheDir,
+          label: `search_${idx + 1}`,
+        });
+        return { index: idx, type, pattern, ok: true, count: hits.length, matches: dist.matches, rawLogPath: dist.rawLogPath || '' };
       }
       return { index: idx, type, pattern, ok: true, count: hits.length, matches: hits };
     }),
@@ -731,6 +808,8 @@ export async function runChecks({
   concurrency = 4,
   timeoutSec = 45,
   compact = false,
+  smartFilter = false,
+  cacheDir = '',
 } = {}) {
   const list = Array.isArray(commands)
     ? commands
@@ -769,11 +848,31 @@ export async function runChecks({
 
   const allOk = outcomes.every((o) => o.ok);
   const lines = [];
-  for (const o of outcomes) {
-    const status = o.ok ? 'PASS' : o.timedOut ? 'TIMEOUT' : `FAIL(exit ${o.exitCode})`;
-    lines.push(`[${o.label}] ${status} (${o.durationMs}ms) — ${o.command}`);
-    if (!o.ok || !compact) {
-      if (o.output) lines.push(stripAnsiAndNoise(o.output));
+  let totalOriginalBytes = 0;
+  const rawLogPaths = [];
+
+  if (smartFilter) {
+    for (const o of outcomes) {
+      const sum = await summarizeCheckOutput(o.output, {
+        ok: o.ok,
+        exitCode: o.exitCode,
+        timedOut: o.timedOut,
+        durationMs: o.durationMs,
+        label: o.label,
+        command: o.command,
+        cacheDir,
+      });
+      totalOriginalBytes += sum.originalBytes;
+      if (sum.rawLogPath) rawLogPaths.push(sum.rawLogPath);
+      lines.push(sum.text);
+    }
+  } else {
+    for (const o of outcomes) {
+      const status = o.ok ? 'PASS' : o.timedOut ? 'TIMEOUT' : `FAIL(exit ${o.exitCode})`;
+      lines.push(`[${o.label}] ${status} (${o.durationMs}ms) — ${o.command}`);
+      if (!o.ok || !compact) {
+        if (o.output) lines.push(stripAnsiAndNoise(o.output));
+      }
     }
   }
 
@@ -783,8 +882,12 @@ export async function runChecks({
     passed: outcomes.filter((o) => o.ok).length,
     failed: outcomes.filter((o) => !o.ok).length,
     compact,
+    smartFilter: Boolean(smartFilter),
     truncated: folded.truncated,
+    originalBytes: totalOriginalBytes || folded.originalBytes,
     outputBytes: folded.outputBytes,
+    rawLogPaths,
+    outcomes: outcomes.map((o) => ({ label: o.label, command: o.command, ok: o.ok, exitCode: o.exitCode, durationMs: o.durationMs })),
     text: folded.text,
   };
 }
@@ -801,6 +904,11 @@ export function buildBoostRulesBlock(rawBoost) {
     BOOST_RULES_START,
     '## AGY 增强加速规则（用户已按需启用）',
   ];
+  if (boost.contextOpt) {
+    lines.push(
+      '- **上下文优化**：跑单测/构建直接调 `boost_run_checks({ commands: ["..."], cwd })`（全绿压成2行，失败仅留报错与日志指针）；常规首读直走原生 `read_file`（刚读过且未改的文件勿重复读），大文件改后复读可用 `boost_read_delta({ path, startLine, endLine, cwd })`（支持子区间命中与差量返回）；仅长任务切换或 `/compact` 前才用 `boost_context_ledger({ action, task, changed, verified, unverified })` 记账防漏，短对话勿额外调账本。',
+    );
+  }
   if (boost.batchOps) {
     lines.push(
       '- **打包合并做**：需要执行多处检索、多文件关联修改或多项检查时，优先使用 `boost_mcp` 批量工具合并为单次调用：`boost_batch_search({ queries })`（支持 text/regex/glob/fuzzy/outline 文件大纲/只读 git，读大文件前优先用 `outline` 或检索定位行号再局部精读）、`boost_apply_edits({ edits, verify })`（原子多文件编辑并可顺带校验）、`boost_run_checks({ commands })`（并发运行检查并折叠冗余日志）。',

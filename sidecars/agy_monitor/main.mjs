@@ -1361,6 +1361,7 @@ export function createMonitorHandlers({
       const BOOST_ASSET_ALLOWLIST = {
         'ttft-benchmark': { file: 'boost_ttft_benchmark.jpg', mime: 'image/jpeg' },
         'handoff-benchmark': { file: 'boost_handoff_benchmark.jpg', mime: 'image/jpeg' },
+        'context-benchmark': { file: 'boost_context_benchmark.jpg', mime: 'image/jpeg' },
       };
       const spec = BOOST_ASSET_ALLOWLIST[id];
       if (!spec) {

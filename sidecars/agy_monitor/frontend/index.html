@@ -1328,7 +1328,7 @@
           <div class="boost-toolbar">
             <div class="boost-toolbar-left">
               <span class="boost-toolbar-title">增强</span>
-              <span class="other-status-pill is-on" id="boostCountBadge">5/8</span>
+              <span class="other-status-pill is-on" id="boostCountBadge">6/9</span>
             </div>
             <div class="boost-toolbar-actions">
               <button class="theme-pill-btn is-primary" id="boostEnableAllBtn" type="button">全部启用</button>
@@ -1342,6 +1342,33 @@
               <span class="boost-group-badge is-rec">默认开 · 按作用降序</span>
             </div>
             <div class="boost-list" role="list">
+              <div class="boost-row is-enabled" role="listitem" data-boost-row="contextOpt">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">上下文优化</span>
+                  <span class="boost-row-desc">跑测极简过滤、读文件返差量、实证账本防幻觉</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="contextOpt"
+                    aria-label="查看「上下文优化」介绍"
+                    title="移入预览，点击查看详情"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleContextOpt"
+                      data-boost-toggle="contextOpt"
+                      checked
+                      aria-checked="true"
+                      aria-label="启用上下文优化"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
               <div class="boost-row is-enabled" role="listitem" data-boost-row="sessionHandoff">
                 <div class="boost-row-text">
                   <span class="boost-row-title">跨窗接力</span>
@@ -2256,6 +2283,44 @@
             <div class="mem-threshold-bar">
               <span class="mem-threshold-label" data-i18n="memory.thresholdLabel">触发阈值</span>
               <div class="mem-threshold-chips" id="memThresholdRow"></div>
+            </div>
+          </section>
+
+          <section class="mem-section-card mem-settings-card" id="memHostSlimSection" aria-label="宿主深度内存瘦身">
+            <div class="mem-host-slim-head">
+              <div class="mem-section-title">宿主深度瘦身（真降提交内存）</div>
+              <span class="other-status-pill is-muted" id="memHostSlimBadge">未开启</span>
+            </div>
+            <label class="mem-toggle-row">
+              <span class="mem-toggle-copy">
+                <span class="mem-toggle-name">限制 Go / GPU / V8 内存上限</span>
+                <span class="mem-toggle-desc" id="memHostSlimDesc">给 language_server、GPU 与渲染器设软上限，重启 Antigravity 生效</span>
+              </span>
+              <input class="mem-toggle-input" id="memHostSlimToggle" type="checkbox" />
+            </label>
+            <div class="mem-threshold-bar">
+              <span class="mem-threshold-label">Go 语言服务 (GOMEMLIMIT)</span>
+              <div class="mem-threshold-chips" id="memHostGoChips"></div>
+            </div>
+            <div class="mem-threshold-bar">
+              <span class="mem-threshold-label">GPU 纹理上限</span>
+              <div class="mem-threshold-chips" id="memHostGpuChips"></div>
+            </div>
+            <div class="mem-threshold-bar">
+              <span class="mem-threshold-label">V8 渲染堆上限</span>
+              <div class="mem-threshold-chips" id="memHostV8Chips"></div>
+            </div>
+            <div class="mem-toggle-divider"></div>
+            <label class="mem-toggle-row">
+              <span class="mem-toggle-copy">
+                <span class="mem-toggle-name">释放时同步清空宿主缓存</span>
+                <span class="mem-toggle-desc">点「一键释放」时同步触发 session/字节码缓存清理与 V8 GC</span>
+              </span>
+              <input class="mem-toggle-input" id="memClearHostCacheToggle" type="checkbox" checked />
+            </label>
+            <div class="mem-host-slim-env-row">
+              <button class="mem-threshold-chip" id="memCopyGoEnvBtn" type="button" title="不改 app.asar，直接写入系统用户级 GOMEMLIMIT/GOGC，防封全档可用">复制零侵入 Go 瘦身命令</button>
+              <button class="mem-threshold-chip" id="memCopyGoEnvResetBtn" type="button" title="复制还原 GOMEMLIMIT/GOGC 的 PowerShell 命令">复制还原命令</button>
             </div>
           </section>
         </div>

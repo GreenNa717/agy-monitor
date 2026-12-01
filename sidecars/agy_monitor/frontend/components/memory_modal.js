@@ -8,6 +8,33 @@
 
 const MEMORY_POLL_MS = 30_000;
 const THRESHOLD_PRESETS = Object.freeze([1500, 1800, 2500, 3500]);
+const GO_MEM_PRESETS = Object.freeze([384, 512, 768, 0]);
+const GPU_MEM_PRESETS = Object.freeze([256, 384, 512, 0]);
+const V8_MEM_PRESETS = Object.freeze([768, 1024, 1536, 0]);
+
+async function copyTextCompat(text) {
+  const value = String(text || "");
+  if (!value) return;
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document !== "undefined") {
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+}
 
 function formatMemCompact(mb) {
   const n = Number(mb);
@@ -76,6 +103,15 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
   const zeroUiaToggle = document.getElementById("memZeroUiaToggle");
   const autoTrimToggle = document.getElementById("memAutoTrimToggle");
   const thresholdRow = document.getElementById("memThresholdRow");
+  const hostSlimBadge = document.getElementById("memHostSlimBadge");
+  const hostSlimDesc = document.getElementById("memHostSlimDesc");
+  const hostSlimToggle = document.getElementById("memHostSlimToggle");
+  const hostGoChips = document.getElementById("memHostGoChips");
+  const hostGpuChips = document.getElementById("memHostGpuChips");
+  const hostV8Chips = document.getElementById("memHostV8Chips");
+  const clearHostCacheToggle = document.getElementById("memClearHostCacheToggle");
+  const copyGoEnvBtn = document.getElementById("memCopyGoEnvBtn");
+  const copyGoEnvResetBtn = document.getElementById("memCopyGoEnvResetBtn");
   const footerMetaEl = document.getElementById("memoryFooterMeta");
 
   let translator = typeof t === "function" ? t : (k) => k;
@@ -192,6 +228,15 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
           "共占 {wsMb}，关闭闲置标签或点上方「一键释放」即可。",
           { wsMb: formatMemDetail(data.privateWsMb) }
         );
+      } else if (d.code === "language_server_enable_slim") {
+        titleEl.textContent = `Go 语言服务内存偏高（提交 ${formatMemDetail(data.commitMb || data.wsMb)}）`;
+        detailEl.textContent = `建议开启下方「宿主深度瘦身」（GOMEMLIMIT=${data.goMemLimitMb || 512}M），或点「复制零侵入 Go 瘦身命令」，实测可真降 400–500 MB。`;
+      } else if (d.code === "language_server_restart_hint") {
+        titleEl.textContent = `Go 语言服务仍偏高（提交 ${formatMemDetail(data.commitMb || data.wsMb)}）`;
+        detailEl.textContent = `已配置 GOMEMLIMIT=${data.goMemLimitMb || 512}M，重启一次 Antigravity 即可让新堆上限生效。`;
+      } else if (d.code === "heavy_extensions") {
+        titleEl.textContent = `其他插件/MCP 子进程偏多（${data.count || 0} 个 · ${formatMemDetail(data.commitMb || data.wsMb)}）`;
+        detailEl.textContent = "在 Plugins Manager 中停用长期不用的 MCP 插件，可直接省下 150–300 MB 真实内存。";
       } else if (d.code === "high_system_pressure") {
         titleEl.textContent = tr("memory.diagSysPressureTitle", "整机物理内存紧张（已用 {pct}%）", {
           pct: data.loadPct || 0,
@@ -348,7 +393,9 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
       wsEl.textContent = formatMemDetail(p.privateWsMb);
       const metaEl = document.createElement("span");
       metaEl.className = "mem-proc-meta";
-      metaEl.textContent = p.uptimeSec > 0 ? formatUptimeShort(p.uptimeSec) : "";
+      const commitPart = p.privateCommitMb > 0 ? `提交 ${formatMemDetail(p.privateCommitMb)}` : "";
+      const upPart = p.uptimeSec > 0 ? formatUptimeShort(p.uptimeSec) : "";
+      metaEl.textContent = [commitPart, upPart].filter(Boolean).join(" · ");
       right.appendChild(wsEl);
       if (metaEl.textContent) right.appendChild(metaEl);
 
@@ -386,6 +433,68 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
         thresholdRow.appendChild(btn);
       }
     }
+
+    const hostSlim = settings.hostSlim || guard.hostSlim || {
+      enabled: false,
+      goMemLimitMb: 512,
+      goGcPercent: 50,
+      gpuMemLimitMb: 384,
+      v8MaxOldSpaceMb: 1024,
+      clearHostCachesOnTrim: true,
+    };
+    const rt = status?.hostSlimRuntime || {};
+    const slimBlocked = Boolean(rt.antiBanBlocked);
+
+    if (hostSlimBadge) {
+      if (slimBlocked) {
+        hostSlimBadge.className = "other-status-pill is-warn";
+        hostSlimBadge.textContent = "防封未注入";
+      } else if (rt.needsRestart) {
+        hostSlimBadge.className = "other-status-pill is-info";
+        hostSlimBadge.textContent = "重启生效";
+      } else if (rt.active && hostSlim.enabled) {
+        hostSlimBadge.className = "other-status-pill is-on";
+        hostSlimBadge.textContent = "已生效";
+      } else if (hostSlim.enabled) {
+        hostSlimBadge.className = "other-status-pill is-info";
+        hostSlimBadge.textContent = "待重启";
+      } else {
+        hostSlimBadge.className = "other-status-pill is-muted";
+        hostSlimBadge.textContent = "未开启";
+      }
+    }
+    if (hostSlimDesc) {
+      hostSlimDesc.textContent = slimBlocked
+        ? "当前防封等级禁用了主进程注入，参数无法随 app.asar 注入；可使用下方「零侵入 Go 瘦身命令」代替。"
+        : "给 language_server、GPU 与渲染器设软上限，真降 Private 提交内存（重启 Antigravity 生效）。";
+    }
+    if (hostSlimToggle) {
+      hostSlimToggle.checked = Boolean(hostSlim.enabled);
+      hostSlimToggle.disabled = savingSettings || slimBlocked;
+    }
+    if (clearHostCacheToggle) {
+      clearHostCacheToggle.checked = hostSlim.clearHostCachesOnTrim !== false;
+      clearHostCacheToggle.disabled = savingSettings;
+    }
+
+    const renderSlimChips = (container, presets, activeVal, fieldKey) => {
+      if (!container) return;
+      container.textContent = "";
+      for (const val of presets) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `mem-threshold-chip${Number(activeVal) === val ? " is-active" : ""}`;
+        btn.textContent = val <= 0 ? "不限" : val >= 1024 ? `${(val / 1024).toFixed(val % 1024 === 0 ? 0 : 1)}G` : `${val}M`;
+        btn.disabled = savingSettings || slimBlocked || !hostSlim.enabled;
+        btn.addEventListener("click", () => {
+          void handleUpdateSettings({ hostSlim: { [fieldKey]: val } });
+        });
+        container.appendChild(btn);
+      }
+    };
+    renderSlimChips(hostGoChips, GO_MEM_PRESETS, hostSlim.goMemLimitMb, "goMemLimitMb");
+    renderSlimChips(hostGpuChips, GPU_MEM_PRESETS, hostSlim.gpuMemLimitMb, "gpuMemLimitMb");
+    renderSlimChips(hostV8Chips, V8_MEM_PRESETS, hostSlim.v8MaxOldSpaceMb, "v8MaxOldSpaceMb");
   }
 
   function renderModal() {
@@ -504,12 +613,17 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
       if (res && res.ok) {
         if (res.status) lastStatus = res.status;
         const opt = res.optimize || {};
+        const hr = opt.hostReclaim;
+        const cacheHint =
+          hr && hr.ok
+            ? `（已清宿主缓存与 ${hr.clearedWebContents || 0} 个视图）`
+            : "";
         onToast?.(
-          tr("memory.optimizeSuccess", "已安全瘦身 {count} 个进程，释放 {freed}（当前 {after}）", {
+          `${tr("memory.optimizeSuccess", "已安全瘦身 {count} 个进程，释放 {freed}（当前 {after}）", {
             count: opt.trimmedCount || 0,
             freed: formatMemDetail(opt.freedMb || 0),
             after: formatMemDetail(opt.afterMb || 0),
-          }),
+          })}${cacheHint}`,
           "success"
         );
       } else {
@@ -632,6 +746,44 @@ export function createMemoryModal({ apiFetch, t, onToast } = {}) {
     };
     autoTrimToggle.addEventListener("change", onAutoTrimChange);
     cleanups.push(() => autoTrimToggle.removeEventListener("change", onAutoTrimChange));
+  }
+
+  if (hostSlimToggle) {
+    const onHostSlimChange = () => {
+      void handleUpdateSettings({ hostSlim: { enabled: Boolean(hostSlimToggle.checked) } });
+    };
+    hostSlimToggle.addEventListener("change", onHostSlimChange);
+    cleanups.push(() => hostSlimToggle.removeEventListener("change", onHostSlimChange));
+  }
+
+  if (clearHostCacheToggle) {
+    const onClearCacheChange = () => {
+      void handleUpdateSettings({ hostSlim: { clearHostCachesOnTrim: Boolean(clearHostCacheToggle.checked) } });
+    };
+    clearHostCacheToggle.addEventListener("change", onClearCacheChange);
+    cleanups.push(() => clearHostCacheToggle.removeEventListener("change", onClearCacheChange));
+  }
+
+  if (copyGoEnvBtn) {
+    const onCopyGoEnv = async () => {
+      const cmd = lastStatus?.zeroInvasiveGoEnv?.winEnableCmd;
+      if (!cmd) return;
+      await copyTextCompat(cmd);
+      onToast?.("已复制零侵入 Go 瘦身命令（PowerShell 执行并重启 Antigravity 生效）", "success");
+    };
+    copyGoEnvBtn.addEventListener("click", onCopyGoEnv);
+    cleanups.push(() => copyGoEnvBtn.removeEventListener("click", onCopyGoEnv));
+  }
+
+  if (copyGoEnvResetBtn) {
+    const onCopyGoEnvReset = async () => {
+      const cmd = lastStatus?.zeroInvasiveGoEnv?.winDisableCmd;
+      if (!cmd) return;
+      await copyTextCompat(cmd);
+      onToast?.("已复制 Go 环境变量还原命令", "success");
+    };
+    copyGoEnvResetBtn.addEventListener("click", onCopyGoEnvReset);
+    cleanups.push(() => copyGoEnvResetBtn.removeEventListener("click", onCopyGoEnvReset));
   }
 
   if (typeof document !== "undefined") {

@@ -11,14 +11,17 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { isSameEntrypoint, resolvePaths } from './paths.mjs';
 import {
+  autoRecordLedgerEvent,
   inspectAuditTelemetry,
   normalizeBoostConfig,
   readBoostConfigSync,
   runApplyEdits,
   runBatchSearch,
   runChecks,
+  runContextLedger,
   runOptimizeAndReadImages,
   runOptimizeMedia,
+  runReadDelta,
 } from './boost_tools.mjs';
 import { runReadSessionTool } from './session_handoff.mjs';
 
@@ -60,8 +63,15 @@ const TOOL_SPECS = [
         required: ['queries'],
       },
     },
-    async handler(args) {
-      return runBatchSearch(args);
+    async handler(args, boost, ctx) {
+      const smartDistill = boost?.contextOpt === true;
+      const cacheDir = ctx?.paths?.pluginDataDir ? path.join(ctx.paths.pluginDataDir, 'check_logs_cache') : '';
+      return runBatchSearch({
+        ...args,
+        compact: smartDistill,
+        smartDistill,
+        cacheDir,
+      });
     },
   },
   {
@@ -105,15 +115,21 @@ const TOOL_SPECS = [
         required: ['edits'],
       },
     },
-    async handler(args) {
-      return runApplyEdits(args);
+    async handler(args, boost, ctx) {
+      const res = await runApplyEdits(args);
+      if (boost?.contextOpt && res?.ok && !args?.dryRun && Array.isArray(args?.edits)) {
+        const changed = args.edits.map((e) => String(e?.path || '').trim()).filter(Boolean);
+        await autoRecordLedgerEvent({ pluginDataDir: ctx?.paths?.pluginDataDir, changed });
+      }
+      return res;
     },
   },
   {
     feature: 'batchOps',
+    features: ['batchOps', 'contextOpt'],
     definition: {
       name: 'boost_run_checks',
-      description: 'Run up to 12 independent build, lint, or test commands concurrently with compact error-focused output.',
+      description: 'Run up to 12 independent build, lint, or test commands concurrently with smart pass/fail filtering & raw log pointer.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -140,8 +156,63 @@ const TOOL_SPECS = [
         required: ['commands'],
       },
     },
+    async handler(args, boost, ctx) {
+      const smartFilter = boost?.contextOpt === true;
+      const cacheDir = ctx?.paths?.pluginDataDir ? path.join(ctx.paths.pluginDataDir, 'check_logs_cache') : '';
+      const res = await runChecks({ ...args, compact: true, smartFilter, cacheDir });
+      if (smartFilter && Array.isArray(res?.outcomes)) {
+        const verified = res.outcomes.map((o) => `${o.command} -> ${o.ok ? 'PASS' : `FAIL(exit ${o.exitCode})`}`);
+        await autoRecordLedgerEvent({ pluginDataDir: ctx?.paths?.pluginDataDir, verified });
+      }
+      return res;
+    },
+  },
+  {
+    feature: 'contextOpt',
+    definition: {
+      name: 'boost_read_delta',
+      description:
+        'Read a local file with anti-refeed delta cache: unchanged re-reads return a 1-line confirmation, edited re-reads return only changed line hunks (±2 context), slashing input tokens.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Local file path to read' },
+          cwd: { type: 'string', description: 'Optional base working directory' },
+          startLine: { type: 'integer', description: '1-based start line (default 1)' },
+          endLine: { type: 'integer', description: '1-based end line (optional)' },
+          maxLines: { type: 'integer', description: 'Max lines per read (20-800, default 400)' },
+          force: { type: 'boolean', description: 'Force full slice even if unchanged (default false)' },
+        },
+        required: ['path'],
+      },
+    },
     async handler(args) {
-      return runChecks({ ...args, compact: true });
+      return runReadDelta(args);
+    },
+  },
+  {
+    feature: 'contextOpt',
+    definition: {
+      name: 'boost_context_ledger',
+      description:
+        'Mechanical empirical task ledger to prevent post-compaction hallucinations ("assumed B was done"): records verified edits, verified checks, explicit unverified/untouched boundaries, and seals finished tasks at task boundaries.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['snapshot', 'record', 'seal_task', 'clear'] },
+          scope: { type: 'string', description: 'Optional workspace/conversation key (default "default")' },
+          task: { type: 'string', description: 'Current task description' },
+          deps: { type: 'array', items: { type: 'string' }, description: 'Key dependent files or user constraints' },
+          changed: { type: 'array', items: { type: 'string' }, description: 'Verified edited files/lines' },
+          verified: { type: 'array', items: { type: 'string' }, description: 'Verified test/build results' },
+          unverified: { type: 'array', items: { type: 'string' }, description: 'Explicitly untouched/unchecked boundaries (must verify before assuming done)' },
+          resolveUnverified: { type: 'array', items: { type: 'string' }, description: 'Keywords of previously unverified items now verified' },
+          summary: { type: 'string', description: '1-line task title when sealing a finished task' },
+        },
+      },
+    },
+    async handler(args, _boost, ctx) {
+      return runContextLedger(args, { pluginDataDir: ctx?.paths?.pluginDataDir });
     },
   },
   {
@@ -296,9 +367,17 @@ const TOOL_SPECS = [
 
 const SPEC_BY_NAME = new Map(TOOL_SPECS.map((s) => [s.definition.name, s]));
 
+function isSpecEnabled(spec, boost) {
+  if (!spec || !boost) return false;
+  if (Array.isArray(spec.features) && spec.features.length > 0) {
+    return spec.features.some((f) => boost[f] === true);
+  }
+  return boost[spec.feature] === true;
+}
+
 export function computeActiveToolKey(boost) {
   const b = normalizeBoostConfig(boost);
-  return TOOL_SPECS.filter((s) => b[s.feature] === true)
+  return TOOL_SPECS.filter((s) => isSpecEnabled(s, b))
     .map((s) => s.definition.name)
     .join(',');
 }
@@ -350,7 +429,7 @@ export function createBoostMcpDispatcher({ corePaths, getBoostConfig } = {}) {
 
     if (method === 'tools/list') {
       const boost = readBoost();
-      const tools = TOOL_SPECS.filter((s) => boost[s.feature] === true).map((s) => s.definition);
+      const tools = TOOL_SPECS.filter((s) => isSpecEnabled(s, boost)).map((s) => s.definition);
       return {
         jsonrpc: '2.0',
         id,
@@ -368,7 +447,7 @@ export function createBoostMcpDispatcher({ corePaths, getBoostConfig } = {}) {
         return { jsonrpc: '2.0', id, error: { code: ERR_METHOD_NOT_FOUND, message: `Unknown tool: ${toolName}` } };
       }
       const boost = readBoost();
-      if (!boost[spec.feature]) {
+      if (!isSpecEnabled(spec, boost)) {
         return {
           jsonrpc: '2.0',
           id,
@@ -459,7 +538,10 @@ async function runStdioServer() {
     try {
       if (!fs.existsSync(dir)) return;
       watcher = fs.watch(dir, { persistent: false }, (_evt, filename) => {
-        if (!filename) return;
+        if (!filename) {
+          scheduleCheck();
+          return;
+        }
         const lower = String(filename).toLowerCase();
         if (lower === base || lower.startsWith('user_prefs')) {
           scheduleCheck();
@@ -489,7 +571,7 @@ async function runStdioServer() {
         notifyIfBoostChanged();
         return;
       }
-      if (pollTicks % 7 === 0) {
+      if (pollTicks % 3 === 0) {
         notifyIfBoostChanged();
       }
     }, 1500);

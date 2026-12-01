@@ -3,13 +3,21 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
 import { createStorage } from '../sidecars/agy_monitor/backend/storage.mjs';
 import {
+  HOST_RECLAIM_ACK_NAME,
+  HOST_RECLAIM_REQ_NAME,
+  buildHostSlimSpecKey,
+  buildZeroInvasiveGoEnvScript,
   classifyMemorySnapshot,
   createMemoryManager,
+  normalizeHostMemorySlim,
 } from '../sidecars/agy_monitor/backend/memory_manager.mjs';
+import { buildMainHookScript } from '../sidecars/agy_monitor/backend/hud_injector.mjs';
+import { buildFrontendBundle } from '../sidecars/agy_monitor/backend/bundle_builder.mjs';
 import { createMonitorHandlers } from '../sidecars/agy_monitor/main.mjs';
 
 async function makeTempEnv() {
@@ -449,6 +457,134 @@ test('expanded onShrinkInternal invokes optional HUD/CDP cache clearers, prunes 
     assert.equal(disableRes.liteMode, false);
     assert.equal((await env.storage.getPrefs()).liteMode, false);
     assert.deepEqual(calls.stagedArgs[1], { themeLite: false, optLite: false });
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('host deep memory slimming: Go/GPU/V8 config, zero-invasive Go env commands, language_server/extension diagnostics, and live host cache reclaim handshake', async () => {
+  const env = await makeTempEnv();
+  try {
+    // 1. Normalization & zero-invasive Go command builder
+    const norm = normalizeHostMemorySlim({ enabled: true, goMemLimitMb: 384, goGcPercent: 40, gpuMemLimitMb: 256, v8MaxOldSpaceMb: 768 });
+    assert.equal(norm.enabled, true);
+    assert.equal(norm.goMemLimitMb, 384);
+    assert.equal(buildHostSlimSpecKey(norm), 'on|go:384:40|gpu:256|v8:768');
+    const goEnv = buildZeroInvasiveGoEnvScript(norm);
+    assert.match(goEnv.winEnableCmd, /GOMEMLIMIT','384MiB'/);
+    assert.match(goEnv.winEnableCmd, /GOGC','40'/);
+    assert.match(goEnv.winDisableCmd, /\$null/);
+
+    // 2. Live main-hook heartbeat + simulated host_mem_reclaim_ack handshake
+    await fs.writeFile(
+      env.paths.nativeHudStatusFile,
+      JSON.stringify({
+        version: '2.3.2',
+        pid: 1234,
+        mountedCount: 1,
+        hostSlimActive: false,
+        hostSlimStartupKey: 'off',
+        updatedAtMs: Date.now(),
+      }),
+      'utf8',
+    );
+    await env.storage.updatePrefs({ antiBanLevel: 'high' });
+
+    const fakeSnap = {
+      ok: true,
+      ts: Date.now(),
+      supportedScope: 'full-windows',
+      system: { totalMb: 16384, availableMb: 4096, loadPct: 75 },
+      processes: [
+        { pid: 100, ppid: 1, name: 'Antigravity', hasMainWindow: true, uiaLoaded: false, privateWsMb: 300, workingSetMb: 340, privateCommitMb: 420, uptimeSec: 600 },
+        { pid: 200, ppid: 100, name: 'language_server', hasMainWindow: false, uiaLoaded: false, privateWsMb: 720, workingSetMb: 750, privateCommitMb: 920, uptimeSec: 600 },
+        { pid: 301, ppid: 100, name: 'node', hasMainWindow: false, uiaLoaded: false, privateWsMb: 60, workingSetMb: 65, privateCommitMb: 70, uptimeSec: 600 },
+        { pid: 302, ppid: 100, name: 'node', hasMainWindow: false, uiaLoaded: false, privateWsMb: 60, workingSetMb: 65, privateCommitMb: 70, uptimeSec: 600 },
+        { pid: 303, ppid: 100, name: 'node', hasMainWindow: false, uiaLoaded: false, privateWsMb: 60, workingSetMb: 65, privateCommitMb: 70, uptimeSec: 600 },
+        { pid: 304, ppid: 100, name: 'node', hasMainWindow: false, uiaLoaded: false, privateWsMb: 60, workingSetMb: 65, privateCommitMb: 70, uptimeSec: 600 },
+      ],
+    };
+
+    const mgr = createMemoryManager({
+      paths: env.paths,
+      storage: env.storage,
+      driver: {
+        captureSnapshot: async () => fakeSnap,
+        trimMemory: async () => ({
+          ok: true,
+          trimmedCount: 6,
+          failedCount: 0,
+          beforeTotalPrivateWsMb: 1260,
+          afterTotalPrivateWsMb: 980,
+          freedMb: 280,
+          snapshot: fakeSnap,
+        }),
+      },
+    });
+    const routes = createMonitorHandlers({ paths: env.paths, storage: env.storage, memoryManager: mgr });
+
+    // Diagnostics catch both language_server bloat & heavy extensions
+    const st0 = await routes.get('GET /api/memory/status')({ force: '1' });
+    assert.ok(st0.diagnostics.some((d) => d.code === 'language_server_enable_slim'));
+    assert.ok(st0.diagnostics.some((d) => d.code === 'heavy_extensions'));
+
+    // Persist hostSlim via /api/memory/settings -> runtime reports needsRestart=true
+    const upd = await routes.get('POST /api/memory/settings')({
+      hostSlim: { enabled: true, goMemLimitMb: 512, gpuMemLimitMb: 256, v8MaxOldSpaceMb: 1024 },
+    });
+    assert.equal(upd.ok, true);
+    assert.equal(upd.status.settings.hostSlim.enabled, true);
+    assert.equal(upd.status.settings.hostSlim.gpuMemLimitMb, 256);
+    assert.equal(upd.status.hostSlimRuntime.needsRestart, true);
+
+    // Simulate Electron main process answering host_mem_reclaim_req.json
+    const reqFile = path.join(env.paths.pluginDataDir, HOST_RECLAIM_REQ_NAME);
+    const ackFile = path.join(env.paths.pluginDataDir, HOST_RECLAIM_ACK_NAME);
+    const responder = (async () => {
+      for (let i = 0; i < 30; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+        try {
+          const raw = await fs.readFile(reqFile, 'utf8');
+          const req = JSON.parse(raw);
+          if (req?.nonce) {
+            await fs.writeFile(
+              ackFile,
+              JSON.stringify({
+                nonce: req.nonce,
+                ok: true,
+                clearedHttpCache: true,
+                clearedCodeCache: true,
+                clearedWebContents: 3,
+                ranMainGc: true,
+                reclaimedAtMs: Date.now(),
+              }),
+              'utf8',
+            );
+            return;
+          }
+        } catch {}
+      }
+    })();
+
+    const optRes = await routes.get('POST /api/memory/optimize')({});
+    await responder;
+    assert.equal(optRes.ok, true);
+    assert.equal(optRes.optimize.hostReclaim.ok, true);
+    assert.equal(optRes.optimize.hostReclaim.clearedHttpCache, true);
+    assert.equal(optRes.optimize.hostReclaim.clearedWebContents, 3);
+
+    // Verify Electron main hook script & frontend bundle contracts
+    const hookSrc = buildMainHookScript();
+    assert.doesNotThrow(() => new Function(hookSrc));
+    assert.match(hookSrc, /process\.env\.GOMEMLIMIT/);
+    assert.match(hookSrc, /force-gpu-mem-available-mb/);
+    assert.match(hookSrc, /--optimize-for-size/);
+    assert.match(hookSrc, /clearCodeCaches/);
+    assert.match(hookSrc, /setBackgroundThrottling\(true\)/);
+
+    const frontendDir = fileURLToPath(new URL('../sidecars/agy_monitor/frontend', import.meta.url));
+    const bundle = await buildFrontendBundle(frontendDir);
+    assert.equal(bundle.includes('memHostSlimToggle'), true);
   } finally {
     await env.cleanup();
   }

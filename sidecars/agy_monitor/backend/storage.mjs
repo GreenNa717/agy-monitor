@@ -4,6 +4,7 @@ import { atomicWriteBuffer, atomicWriteJson } from './paths.mjs';
 import { DEFAULT_BOOST_CONFIG, normalizeBoostConfig } from './boost_tools.mjs';
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig } from './proxy_manager.mjs';
 import { DEFAULT_GEMINI_NET_CONFIG, normalizeGeminiNetConfig } from './gemini_net_optimizer.mjs';
+import { DEFAULT_HOST_MEMORY_SLIM, normalizeHostMemorySlim } from './memory_manager.mjs';
 
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const VALID_LANGUAGES = new Set(['zh-CN', 'en']);
@@ -204,6 +205,7 @@ function defaultPrefs() {
       autoTrimEnabled: true,
       thresholdMb: 1800,
       intervalMin: 10,
+      hostSlim: { ...DEFAULT_HOST_MEMORY_SLIM },
     },
   };
 }
@@ -650,6 +652,7 @@ export function createStorage(paths) {
           : base.memoryGuard.autoTrimEnabled,
       thresholdMb: clampInt(rawGuard.thresholdMb, 800, 16384, base.memoryGuard.thresholdMb),
       intervalMin: clampInt(rawGuard.intervalMin, 5, 180, base.memoryGuard.intervalMin),
+      hostSlim: normalizeHostMemorySlim(rawGuard.hostSlim),
     };
 
     return {
@@ -964,7 +967,17 @@ export function createStorage(paths) {
         const resolvedCap = patch.windowCap ?? patch.contextWindowCap ?? current.windowCap;
         const mergedGuard =
           patch.memoryGuard && typeof patch.memoryGuard === 'object'
-            ? { ...current.memoryGuard, ...patch.memoryGuard }
+            ? {
+                ...current.memoryGuard,
+                ...patch.memoryGuard,
+                hostSlim:
+                  patch.memoryGuard.hostSlim && typeof patch.memoryGuard.hostSlim === 'object'
+                    ? normalizeHostMemorySlim({
+                        ...(current.memoryGuard.hostSlim || DEFAULT_HOST_MEMORY_SLIM),
+                        ...patch.memoryGuard.hostSlim,
+                      })
+                    : normalizeHostMemorySlim(current.memoryGuard.hostSlim),
+              }
             : current.memoryGuard;
         const mergedBoost =
           patch.boost && typeof patch.boost === 'object'

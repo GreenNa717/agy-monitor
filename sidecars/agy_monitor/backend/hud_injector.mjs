@@ -574,6 +574,8 @@ export function readNativeHudHeartbeat(paths = {}, nowMs = Date.now()) {
     proxySpecKey: '',
     proxyStartupSpecKey: '',
     proxyForceHttp1: false,
+    hostSlimActive: false,
+    hostSlimStartupKey: 'off',
     updatedAtMs: 0,
     ageMs: Infinity,
   };
@@ -612,6 +614,8 @@ export function readNativeHudHeartbeat(paths = {}, nowMs = Date.now()) {
       proxySpecKey: String(raw?.proxySpecKey || ''),
       proxyStartupSpecKey: String(raw?.proxyStartupSpecKey || ''),
       proxyForceHttp1: Boolean(raw?.proxyForceHttp1),
+      hostSlimActive: Boolean(hookAlive && raw?.hostSlimActive),
+      hostSlimStartupKey: String(raw?.hostSlimStartupKey || 'off'),
       updatedAtMs,
       ageMs,
     };
@@ -1874,16 +1878,27 @@ export function buildNativeHudRendererScript() {
     var t = Number(modifiedMs) || 0;
     if (t <= 0) return null;
     var diff = Math.max(0, (nowMs || Date.now()) - t);
-    var mins = Math.max(1, Math.floor(diff / 60000));
-    if (mins < 60) return { text: mins + 'm', tier: 'active' };
+    if (diff < 60000) return { text: '刚刚', tier: 'active' };
+    var mins = Math.floor(diff / 60000);
+    if (mins < 60) return { text: mins + '分钟', tier: 'active' };
     var hours = Math.floor(mins / 60);
-    if (hours < 24) return { text: hours + 'h', tier: 'active' };
+    if (hours < 24) return { text: hours + '小时', tier: 'active' };
     var days = Math.floor(hours / 24);
-    var tier = days >= 30 ? 'dormant' : days >= 14 ? 'stale' : 'active';
-    return { text: days + 'd', tier: tier };
+    if (days < 30) {
+      return { text: days + '天', tier: days >= 14 ? 'stale' : 'active' };
+    }
+    if (days < 365) {
+      var months = Math.max(1, Math.min(11, Math.floor(days / 30)));
+      return { text: months + '个月', tier: 'dormant' };
+    }
+    var years = Math.max(1, Math.floor(days / 365));
+    return { text: years + '年', tier: 'dormant' };
   }
 
   var PROJECT_AGO_CSS = [
+    '[data-testid="project-header-container"][data-agy-has-project-ago="1"] [data-testid="project-header"] {',
+    '  padding-right: 54px !important;',
+    '}',
     '[data-testid="project-header-container"][data-agy-has-project-ago="1"] > .agy-project-last-ago {',
     '  position: absolute !important;',
     '  top: 50% !important;',
@@ -1927,7 +1942,7 @@ export function buildNativeHudRendererScript() {
     '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:hover [data-testid="project-header"],',
     '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:focus-within [data-testid="project-header"],',
     '[data-testid="project-header-container"][data-agy-has-project-ago="1"]:has([data-testid="project-header-actions"] [aria-expanded="true"], [data-testid="project-header-actions"] [data-state="open"]) [data-testid="project-header"] {',
-    '  padding-right: 96px !important;',
+    '  padding-right: 108px !important;',
     '}'
   ].join('\\n');
 
@@ -3703,6 +3718,44 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
   let lastAppliedSessionProxyKey = STARTUP_PROXY_SPEC_KEY;
   let activeProxyAuth = { username: startupProxy.username || '', password: startupProxy.password || '' };
 
+  function normalizeHostSlimInline(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const clamp = (v, min, max, fb) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fb;
+      const r = Math.round(n);
+      if (r <= 0) return 0;
+      return Math.max(min, Math.min(max, r));
+    };
+    const enabled = src.enabled === true;
+    const goMemLimitMb = clamp(src.goMemLimitMb, 256, 2048, 512);
+    const goGcPercent = clamp(src.goGcPercent, 25, 100, 50);
+    const gpuMemLimitMb = clamp(src.gpuMemLimitMb, 128, 1024, 384);
+    const v8MaxOldSpaceMb = clamp(src.v8MaxOldSpaceMb, 512, 4096, 1024);
+    const specKey = enabled
+      ? 'on|go:' + goMemLimitMb + ':' + goGcPercent + '|gpu:' + gpuMemLimitMb + '|v8:' + v8MaxOldSpaceMb
+      : 'off';
+    return { enabled, goMemLimitMb, goGcPercent, gpuMemLimitMb, v8MaxOldSpaceMb, specKey };
+  }
+
+  const startupHostSlim = startupAntiBan
+    ? normalizeHostSlimInline({ enabled: false })
+    : normalizeHostSlimInline(startupPrefs?.memoryGuard?.hostSlim);
+  const STARTUP_HOST_SLIM_KEY = startupHostSlim.specKey;
+  const HOST_RECLAIM_REQ_FILE = path.join(PLUGIN_DATA_DIR, 'host_mem_reclaim_req.json');
+  const HOST_RECLAIM_ACK_FILE = path.join(PLUGIN_DATA_DIR, 'host_mem_reclaim_ack.json');
+
+  if (!startupAntiBan && startupHostSlim.enabled) {
+    try {
+      if (startupHostSlim.goMemLimitMb >= 256 && !process.env.GOMEMLIMIT) {
+        process.env.GOMEMLIMIT = startupHostSlim.goMemLimitMb + 'MiB';
+      }
+      if (startupHostSlim.goGcPercent >= 25 && startupHostSlim.goGcPercent < 100 && !process.env.GOGC) {
+        process.env.GOGC = String(startupHostSlim.goGcPercent);
+      }
+    } catch {}
+  }
+
   if (!startupAntiBan && startupProxy.enabled && startupProxy.url) {
     try {
       process.env.AGY_MONITOR_INJECTED_PROXY = startupProxy.url;
@@ -3737,6 +3790,25 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         !app.commandLine.hasSwitch('disable-quic')
       ) {
         app.commandLine.appendSwitch('disable-quic');
+      }
+      if (app.commandLine && startupHostSlim.enabled) {
+        if (startupHostSlim.gpuMemLimitMb >= 128 && !app.commandLine.hasSwitch('force-gpu-mem-available-mb')) {
+          app.commandLine.appendSwitch('force-gpu-mem-available-mb', String(startupHostSlim.gpuMemLimitMb));
+        }
+        if (startupHostSlim.v8MaxOldSpaceMb >= 512) {
+          const existingJsFlags = String(app.commandLine.getSwitchValue?.('js-flags') || '').trim();
+          const parts = existingJsFlags ? existingJsFlags.split(/\\s+/).filter(Boolean) : [];
+          if (!parts.some((p) => p.startsWith('--max-old-space-size'))) {
+            parts.push('--max-old-space-size=' + startupHostSlim.v8MaxOldSpaceMb);
+          }
+          if (!parts.includes('--optimize-for-size')) {
+            parts.push('--optimize-for-size');
+          }
+          if (!parts.includes('--expose-gc')) {
+            parts.push('--expose-gc');
+          }
+          app.commandLine.appendSwitch('js-flags', parts.join(' '));
+        }
       }
       if (startupProxy.enabled && startupProxy.chromiumServer && app.commandLine) {
         if (!app.commandLine.hasSwitch('proxy-server')) {
@@ -4263,6 +4335,8 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
           proxySpecKey: lastAppliedSessionProxyKey || liveProxy.specKey || '',
           proxyStartupSpecKey: STARTUP_PROXY_SPEC_KEY || '',
           proxyForceHttp1: Boolean(liveProxy.forceHttp1),
+          hostSlimActive: Boolean(startupHostSlim.enabled),
+          hostSlimStartupKey: STARTUP_HOST_SLIM_KEY || 'off',
           updatedAtMs: now,
         });
       }
@@ -4309,6 +4383,66 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
     }
   }
 
+  let lastReclaimNonce = '';
+  let reclaimInFlight = false;
+  async function handleHostReclaimSignal() {
+    if (reclaimInFlight || !electronMod) return;
+    const req = readJsonSafe(HOST_RECLAIM_REQ_FILE, null);
+    if (!req || !req.nonce || req.nonce === lastReclaimNonce) return;
+    if (Date.now() - (Number(req.requestedAtMs) || 0) > 30000) return;
+    lastReclaimNonce = String(req.nonce);
+    reclaimInFlight = true;
+    let clearedHttpCache = false;
+    let clearedCodeCache = false;
+    let clearedWebContents = 0;
+    let ranMainGc = false;
+    try {
+      const defSession = electronMod.session && electronMod.session.defaultSession;
+      if (defSession && req.clearHttpCache !== false && typeof defSession.clearCache === 'function') {
+        await defSession.clearCache().catch(() => {});
+        clearedHttpCache = true;
+      }
+      if (defSession && req.clearCodeCache !== false && typeof defSession.clearCodeCaches === 'function') {
+        await defSession.clearCodeCaches({}).catch(() => {});
+        clearedCodeCache = true;
+      }
+      if (electronMod.webContents && typeof electronMod.webContents.getAllWebContents === 'function') {
+        for (const wc of electronMod.webContents.getAllWebContents()) {
+          if (!wc || wc.isDestroyed()) continue;
+          try {
+            if (typeof wc.setBackgroundThrottling === 'function') {
+              wc.setBackgroundThrottling(true);
+            }
+            if (req.runGc !== false) {
+              await wc.executeJavaScript(
+                '(() => { try { if (typeof gc === "function") gc(); } catch {} return true; })()',
+                false,
+              ).catch(() => {});
+            }
+            clearedWebContents += 1;
+          } catch {}
+        }
+      }
+      if (req.runGc !== false && typeof global.gc === 'function') {
+        try {
+          global.gc();
+          ranMainGc = true;
+        } catch {}
+      }
+      atomicWriteJsonSafe(HOST_RECLAIM_ACK_FILE, {
+        nonce: lastReclaimNonce,
+        ok: true,
+        clearedHttpCache,
+        clearedCodeCache,
+        clearedWebContents,
+        ranMainGc,
+        reclaimedAtMs: Date.now(),
+      });
+    } catch {} finally {
+      reclaimInFlight = false;
+    }
+  }
+
   let debounceTimer = null;
   function scheduleSync() {
     if (debounceTimer) return;
@@ -4341,6 +4475,10 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         if (fs.existsSync(PLUGIN_DATA_DIR)) {
           const watcher = fs.watch(PLUGIN_DATA_DIR, (_evt, fname) => {
             const n = String(fname || '');
+            if (n === 'host_mem_reclaim_req.json') {
+              void handleHostReclaimSignal();
+              return;
+            }
             if (
               n === 'hud_telemetry.json' ||
               n === 'hud_display.json' ||

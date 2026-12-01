@@ -197,6 +197,12 @@ function isCompactionInvocation(rawUserInput) {
   return typeof rawUserInput === 'string' && COMPACTION_COMMAND_RE.test(rawUserInput.trim());
 }
 
+function isContextOptEnabled(activeDataDir) {
+  if (!activeDataDir) return false;
+  const prefs = readJsonSafe(path.join(activeDataDir, 'user_prefs.json'));
+  return Boolean(prefs && prefs.boost && typeof prefs.boost === 'object' && prefs.boost.contextOpt === true);
+}
+
 export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now() } = {}) {
   const candidateDirs = resolvePluginDataDirs(pluginDataDir);
   const { rawCfg, activeDataDir } = readLatestMasteryConfig(candidateDirs);
@@ -247,9 +253,16 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
   }
 
   const freqMs = FREQ_MS[cfg.frequency] || FREQ_MS['1m'];
+  const contextOptOn = isContextOptEnabled(activeDataDir);
+  const effectiveFreqMs = contextOptOn ? Math.max(freqMs, 120_000) : freqMs;
   const invocationNum = Number(payload?.invocationNum || 0);
   const inputHash = hashText(lastUserInput);
   const prev = existingPrev || {};
+
+  // Deduplicate identical invocationNum for the same user turn (prevents double-injection bloat)
+  if (invocationNum > 0 && prev.lastInvocationNum === invocationNum && inputHash && prev.lastInputHash === inputHash) {
+    return {};
+  }
 
   const isNewUserTask =
     (inputHash && inputHash !== prev.lastInputHash) ||
@@ -260,11 +273,10 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
   let nextConvState = null;
   if (isNewUserTask) {
     instruction =
-      '【AGY掌握·开场汇报】在你开始调用工具执行命令前，请先在回复最开头单独输出1行**纯简体中文**：' +
-      '`[AGY_PROGRESS|10%|<10字以内纯中文、五岁孩童能懂的状态>]`，然后**必须在标签后空一行（双换行）**再写约30字纯中文大白话汇报正文，' +
-      '说明你对用户任务的理解以及接下来第一步打算做什么（严禁使用英文句子）；然后**本轮立刻继续调用工具，不要停下来等用户**。';
+      '【AGY掌握·开场汇报】调工具前先输出1行`[AGY_PROGRESS|10%|10字以内纯中文]`，空一行后用约30字纯中文说明理解与首步，同轮直接调工具勿停顿。';
     nextConvState = {
       lastInputHash: inputHash || prev.lastInputHash || '',
+      lastInvocationNum: invocationNum,
       introSent: true,
       stopNoticeSent: false,
       lastPromptAtMs: nowMs,
@@ -272,14 +284,12 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
     };
   } else {
     const elapsed = nowMs - Number(prev.lastPromptAtMs || 0);
-    if (elapsed >= freqMs) {
+    if (elapsed >= effectiveFreqMs) {
       instruction =
-        '【AGY掌握·阶段总结】请在本次继续调工具前顺带单独输出1行**纯简体中文**：' +
-        '`[AGY_PROGRESS|<0-100整数>%|<10字以内纯中文、给五岁孩童都能看懂的当前进度总结>]`' +
-        '（例如 `[AGY_PROGRESS|60%|修好报错准备复测]`）；如需附1句简短中文进展，**必须在标签后空一行（双换行）**与汇报正文分隔开（严禁使用英文句子）；' +
-        '**同一步直接继续调用工具，不要停顿等用户**。';
+        '【AGY掌握】继续调工具前顺带输出1行`[AGY_PROGRESS|进度%|10字以内纯中文]`（如需附1句中文进展须空一行），直接调工具勿停顿。';
       nextConvState = {
         lastInputHash: inputHash || prev.lastInputHash || '',
+        lastInvocationNum: invocationNum,
         introSent: true,
         stopNoticeSent: false,
         lastPromptAtMs: nowMs,

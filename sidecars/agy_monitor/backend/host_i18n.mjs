@@ -15,7 +15,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DICT_FILE = path.join(__dirname, 'host_i18n_dict.json');
 
-export const HOST_I18N_VERSION = '2.0.0';
+export const HOST_I18N_VERSION = '2.1.0';
 
 let cachedBundle = null;
 let cachedSelfContainedScript = '';
@@ -49,11 +49,53 @@ export function loadHostI18nBundle() {
   return cachedBundle;
 }
 
+function translateCompactRelativeTimeNode(raw, allowShortUnits = false) {
+  if (!raw || typeof raw !== 'string' || raw.length > 24) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 16) return null;
+  const replaceTrimmed = (text, sub, fixed) => {
+    if (text === sub) return fixed;
+    const idx = text.indexOf(sub);
+    return idx === -1 ? fixed : text.slice(0, idx) + fixed + text.slice(idx + sub.length);
+  };
+  if (/^<\s*1\s*m$/i.test(trimmed)) {
+    return replaceTrimmed(raw, trimmed, '刚刚');
+  }
+  const mMo = /^(\d{1,4})\s*mo$/.exec(trimmed);
+  if (mMo) {
+    const n = Number.parseInt(mMo[1], 10);
+    if (Number.isFinite(n) && n > 0) {
+      return replaceTrimmed(raw, trimmed, n >= 12 ? `${Math.floor(n / 12)}年` : `${n}个月`);
+    }
+  }
+  if (!allowShortUnits) return null;
+  if (/^(?:just\s+)?now$/i.test(trimmed)) {
+    return replaceTrimmed(raw, trimmed, '刚刚');
+  }
+  // Case-sensitive lowercase units so 3D / 2D / 1M / 4H are never mis-translated
+  const m = /^(\d{1,4})\s*(y|w|d|h|m|s)$/.exec(trimmed);
+  if (!m) return null;
+  const n = Number.parseInt(m[1], 10);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const unit = m[2];
+  let zh = '';
+  if (unit === 's') zh = `${n}秒`;
+  else if (unit === 'm') zh = `${n}分钟`;
+  else if (unit === 'h') zh = `${n}小时`;
+  else if (unit === 'd') {
+    if (n >= 365) zh = `${Math.floor(n / 365)}年`;
+    else if (n >= 30) zh = `${Math.max(1, Math.min(11, Math.floor(n / 30)))}个月`;
+    else zh = `${n}天`;
+  } else if (unit === 'w') zh = `${n}周`;
+  else if (unit === 'y') zh = `${n}年`;
+  return zh ? replaceTrimmed(raw, trimmed, zh) : null;
+}
+
 /**
  * Pure Node translation helper sharing the same matching pipeline as the injected browser runtime
  * (used by automated tests to verify dictionary & pattern accuracy).
  */
-export function translateHostTextForTest(raw, bundle = loadHostI18nBundle()) {
+export function translateHostTextForTest(raw, bundle = loadHostI18nBundle(), options = {}) {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 360 || !/[A-Za-z]/.test(trimmed)) return null;
@@ -77,6 +119,8 @@ export function translateHostTextForTest(raw, bundle = loadHostI18nBundle()) {
       .replace(/\s+/g, '');
 
   if (trimmed === 'NEW') return replaceTrimmed(raw, trimmed, '新');
+  const compactUnambiguous = translateCompactRelativeTimeNode(raw, false);
+  if (compactUnambiguous) return compactUnambiguous;
   if (Object.prototype.hasOwnProperty.call(exact, trimmed)) {
     return replaceTrimmed(raw, trimmed, exact[trimmed]);
   }
@@ -117,6 +161,9 @@ export function translateHostTextForTest(raw, bundle = loadHostI18nBundle()) {
         // skip
       }
     }
+  }
+  if (options?.sidebarTime) {
+    return translateCompactRelativeTimeNode(raw, true);
   }
   return null;
 }
@@ -321,6 +368,12 @@ export function buildHostI18nRuntimeScript() {
       return replaceTrimmed(raw, trimmed, '新');
     }
 
+    var compactFixed = translateCompactRelativeTime(raw, false);
+    if (compactFixed) {
+      cacheSet(trimmed, compactFixed.trim());
+      return compactFixed;
+    }
+
     if (Object.prototype.hasOwnProperty.call(exact, trimmed)) {
       var hit = exact[trimmed];
       cacheSet(trimmed, hit);
@@ -496,6 +549,67 @@ export function buildHostI18nRuntimeScript() {
     return skip;
   }
 
+  function translateCompactRelativeTime(raw, allowShortUnits) {
+    if (!raw || typeof raw !== 'string' || raw.length > 24) return null;
+    var trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 16) return null;
+    if (/^<\\s*1\\s*m$/i.test(trimmed)) {
+      return replaceTrimmed(raw, trimmed, '刚刚');
+    }
+    var mMo = /^(\\d{1,4})\\s*mo$/.exec(trimmed);
+    if (mMo) {
+      var nMo = parseInt(mMo[1], 10);
+      if (isFinite(nMo) && nMo > 0) {
+        return replaceTrimmed(raw, trimmed, nMo >= 12 ? (Math.floor(nMo / 12) + '年') : (nMo + '个月'));
+      }
+    }
+    if (!allowShortUnits) return null;
+    if (/^(?:just\\s+)?now$/i.test(trimmed)) {
+      return replaceTrimmed(raw, trimmed, '刚刚');
+    }
+    var m = /^(\\d{1,4})\\s*(y|w|d|h|m|s)$/.exec(trimmed);
+    if (!m) return null;
+    var n = parseInt(m[1], 10);
+    if (!isFinite(n) || n <= 0) return null;
+    var unit = m[2];
+    var zh = '';
+    if (unit === 's') zh = n + '秒';
+    else if (unit === 'm') zh = n + '分钟';
+    else if (unit === 'h') zh = n + '小时';
+    else if (unit === 'd') {
+      if (n >= 365) zh = Math.floor(n / 365) + '年';
+      else if (n >= 30) zh = Math.max(1, Math.min(11, Math.floor(n / 30))) + '个月';
+      else zh = n + '天';
+    } else if (unit === 'w') zh = n + '周';
+    else if (unit === 'y') zh = n + '年';
+    return zh ? replaceTrimmed(raw, trimmed, zh) : null;
+  }
+
+  function isSidebarTimeElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var tag = (el.tagName || '').toUpperCase();
+    if (tag === 'TIME') return true;
+    if (tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4') return false;
+    if (el.childNodes && el.childNodes.length !== 1) return false;
+    if (el.closest) {
+      try {
+        if (el.closest('nav,aside,[role="navigation"],[data-sidebar-section-drop-id]')) return true;
+      } catch (e) {}
+      try {
+        if (el.closest('[data-testid*="sidebar"],[data-testid*="conversation"],[data-testid*="inbox"],a[href*="/c/"]')) return true;
+      } catch (e) {}
+      if (el.getBoundingClientRect) {
+        try {
+          if (el.closest('button,a,[role="listitem"],[role="treeitem"],li')) {
+            var r = el.getBoundingClientRect();
+            if (r && r.width > 0 && r.width <= 96 && r.left >= 0 && r.right <= 460) return true;
+          }
+        } catch (e) {}
+      }
+    }
+    return false;
+  }
+
   function setTextSafe(node, nextVal) {
     var cur = node.nodeValue;
     if (cur === nextVal) return;
@@ -512,6 +626,9 @@ export function buildHostI18nRuntimeScript() {
     if (!cur || !cur.trim()) return;
     if (state.translatedNodes.get(node) === cur) return;
     var tr = translateString(cur);
+    if (!tr && isSidebarTimeElement(parent)) {
+      tr = translateCompactRelativeTime(cur, true);
+    }
     if (tr && tr !== cur) {
       setTextSafe(node, tr);
     } else {

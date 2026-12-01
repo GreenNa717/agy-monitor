@@ -1,5 +1,5 @@
 /**
- * Whole-Antigravity Memory Telemetry, Diagnostics & Safe Reclaim Engine.
+ * Whole-Antigravity Memory Telemetry, Diagnostics & Safe Reclaim Engine.（已检）
  *
  * - On Windows (and WSL2 via Interop): queries real per-process Private Working Set,
  *   Private Committed bytes, parent-child topology, and `uiautomationcore.dll` module
@@ -13,6 +13,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -23,11 +24,75 @@ import {
   getBackdropStatus,
   resolveBackdropRuntimePaths,
 } from './backdrop_manager.mjs';
+import { readNativeHudHeartbeat } from './hud_injector.mjs';
+import { atomicWriteJson } from './paths.mjs';
 import { detectWindowsHostEnv } from './wsl_bridge.mjs';
 
 const SNAPSHOT_TTL_MS = 2500;
 const CONV_DB_SCAN_TTL_MS = 15_000;
 const AUTO_GUARD_TICK_MS = 60_000;
+
+export const HOST_RECLAIM_REQ_NAME = 'host_mem_reclaim_req.json';
+export const HOST_RECLAIM_ACK_NAME = 'host_mem_reclaim_ack.json';
+
+export const DEFAULT_HOST_MEMORY_SLIM = Object.freeze({
+  enabled: false,
+  goMemLimitMb: 512,
+  goGcPercent: 50,
+  gpuMemLimitMb: 384,
+  v8MaxOldSpaceMb: 1024,
+  clearHostCachesOnTrim: true,
+});
+
+function clampSlimInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  const r = Math.round(n);
+  if (r <= 0) return 0;
+  return Math.max(min, Math.min(max, r));
+}
+
+export function normalizeHostMemorySlim(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    enabled: src.enabled === true,
+    goMemLimitMb: clampSlimInt(src.goMemLimitMb, 256, 2048, DEFAULT_HOST_MEMORY_SLIM.goMemLimitMb),
+    goGcPercent: clampSlimInt(src.goGcPercent, 25, 100, DEFAULT_HOST_MEMORY_SLIM.goGcPercent),
+    gpuMemLimitMb: clampSlimInt(src.gpuMemLimitMb, 128, 1024, DEFAULT_HOST_MEMORY_SLIM.gpuMemLimitMb),
+    v8MaxOldSpaceMb: clampSlimInt(src.v8MaxOldSpaceMb, 512, 4096, DEFAULT_HOST_MEMORY_SLIM.v8MaxOldSpaceMb),
+    clearHostCachesOnTrim:
+      typeof src.clearHostCachesOnTrim === 'boolean'
+        ? src.clearHostCachesOnTrim
+        : DEFAULT_HOST_MEMORY_SLIM.clearHostCachesOnTrim,
+  };
+}
+
+export function buildHostSlimSpecKey(raw) {
+  const cfg = normalizeHostMemorySlim(raw);
+  if (!cfg.enabled) return 'off';
+  return `on|go:${cfg.goMemLimitMb}:${cfg.goGcPercent}|gpu:${cfg.gpuMemLimitMb}|v8:${cfg.v8MaxOldSpaceMb}`;
+}
+
+/**
+ * Generates zero-invasive OS-level user environment commands for Go `language_server`
+ * (`GOMEMLIMIT` + `GOGC`) so users under strict/medium anti-ban (zero app.asar edits)
+ * can still cut language_server RAM by ~400-500 MB.
+ */
+export function buildZeroInvasiveGoEnvScript(rawSlim) {
+  const cfg = normalizeHostMemorySlim(rawSlim);
+  const memMb = cfg.goMemLimitMb >= 256 ? cfg.goMemLimitMb : 512;
+  const gcPct = cfg.goGcPercent >= 25 && cfg.goGcPercent <= 100 ? cfg.goGcPercent : 50;
+  const winEnableCmd = `[Environment]::SetEnvironmentVariable('GOMEMLIMIT','${memMb}MiB','User'); [Environment]::SetEnvironmentVariable('GOGC','${gcPct}','User')`;
+  const winDisableCmd = `[Environment]::SetEnvironmentVariable('GOMEMLIMIT',$null,'User'); [Environment]::SetEnvironmentVariable('GOGC',$null,'User')`;
+  const posixEnableCmd = `export GOMEMLIMIT=${memMb}MiB GOGC=${gcPct}`;
+  return {
+    goMemLimit: `${memMb}MiB`,
+    goGcPercent: gcPct,
+    winEnableCmd,
+    winDisableCmd,
+    posixEnableCmd,
+  };
+}
 
 function execFileAsync(file, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -99,7 +164,10 @@ function buildFallbackSelfSnapshot(extraPids = []) {
 /**
  * Classify raw process metrics into logical Antigravity memory buckets.
  */
-export function classifyMemorySnapshot(rawSnap, { extraPidSet = new Set(), largestConvDb = null, zeroUiaMode = true } = {}) {
+export function classifyMemorySnapshot(
+  rawSnap,
+  { extraPidSet = new Set(), largestConvDb = null, zeroUiaMode = true, hostSlim = null } = {},
+) {
   const processes = Array.isArray(rawSnap?.processes) ? rawSnap.processes : [];
   const hostPidSet = new Set();
   const parentOfAgySet = new Set();
@@ -269,6 +337,30 @@ export function classifyMemorySnapshot(rawSnap, { extraPidSet = new Set(), large
       data: {
         count: groups.hostRenderers.count,
         privateWsMb: groups.hostRenderers.privateWsMb,
+      },
+    });
+  }
+  if (groups.languageServer.privateCommitMb >= 650 || groups.languageServer.privateWsMb >= 500) {
+    diagnostics.push({
+      id: 'language_server_bloat',
+      level: 'warn',
+      code: hostSlim?.enabled ? 'language_server_restart_hint' : 'language_server_enable_slim',
+      data: {
+        wsMb: groups.languageServer.privateWsMb,
+        commitMb: groups.languageServer.privateCommitMb,
+        goMemLimitMb: hostSlim?.goMemLimitMb || DEFAULT_HOST_MEMORY_SLIM.goMemLimitMb,
+      },
+    });
+  }
+  if (groups.otherExtensions.count >= 4 && (groups.otherExtensions.privateCommitMb >= 220 || groups.otherExtensions.privateWsMb >= 180)) {
+    diagnostics.push({
+      id: 'heavy_extensions',
+      level: 'info',
+      code: 'heavy_extensions',
+      data: {
+        count: groups.otherExtensions.count,
+        wsMb: groups.otherExtensions.privateWsMb,
+        commitMb: groups.otherExtensions.privateCommitMb,
       },
     });
   }
@@ -457,6 +549,54 @@ export function createMemoryManager({
     return cachedConvDb;
   }
 
+  async function requestHostDeepReclaim({ timeoutMs = 900 } = {}) {
+    if (!paths?.pluginDataDir) {
+      return { attempted: false, supported: false, reason: 'no_data_dir' };
+    }
+    const hb = readNativeHudHeartbeat(paths);
+    if (!hb.hookAlive) {
+      return { attempted: false, supported: false, reason: 'main_hook_inactive' };
+    }
+    const reqFile = path.join(paths.pluginDataDir, HOST_RECLAIM_REQ_NAME);
+    const ackFile = path.join(paths.pluginDataDir, HOST_RECLAIM_ACK_NAME);
+    const nonce = crypto.randomBytes(6).toString('hex');
+    try {
+      await atomicWriteJson(reqFile, {
+        nonce,
+        requestedAtMs: Date.now(),
+        clearHttpCache: true,
+        clearCodeCache: true,
+        runGc: true,
+      });
+    } catch {
+      return { attempted: false, supported: false, reason: 'write_failed' };
+    }
+
+    const deadline = Date.now() + Math.max(200, Math.min(2500, timeoutMs));
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 90));
+      try {
+        const raw = await fsp.readFile(ackFile, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.nonce === nonce) {
+          return {
+            attempted: true,
+            supported: true,
+            ok: Boolean(parsed.ok),
+            clearedHttpCache: Boolean(parsed.clearedHttpCache),
+            clearedCodeCache: Boolean(parsed.clearedCodeCache),
+            clearedWebContents: Math.max(0, Number(parsed.clearedWebContents) || 0),
+            ranMainGc: Boolean(parsed.ranMainGc),
+            reclaimedAtMs: Number(parsed.reclaimedAtMs) || Date.now(),
+          };
+        }
+      } catch {
+        // Ack not written yet
+      }
+    }
+    return { attempted: true, supported: true, ok: false, reason: 'ack_timeout' };
+  }
+
   async function buildEnrichedStatus(rawSnap) {
     const [prefs, themes, largestConvDb] = await Promise.all([
       storage?.getPrefs?.().catch(() => ({})) || Promise.resolve({}),
@@ -468,19 +608,41 @@ export function createMemoryManager({
       autoTrimEnabled: true,
       thresholdMb: 1800,
       intervalMin: 10,
+      hostSlim: { ...DEFAULT_HOST_MEMORY_SLIM },
     };
+    const hostSlim = normalizeHostMemorySlim(memoryGuard.hostSlim);
+    const desiredSpecKey = buildHostSlimSpecKey(hostSlim);
+    const hb = readNativeHudHeartbeat(paths);
+    const antiBanLevel = String(prefs?.antiBanLevel || (prefs?.antiBanMode === false ? 'off' : 'medium')).toLowerCase();
+    const antiBanBlocked = antiBanLevel === 'medium' || antiBanLevel === 'strict';
+    const hostSlimRuntime = {
+      hookAlive: Boolean(hb.hookAlive),
+      antiBanBlocked,
+      active: Boolean(hb.hookAlive && hb.hostSlimActive),
+      startupSpecKey: String(hb.hostSlimStartupKey || 'off'),
+      desiredSpecKey,
+      needsRestart: Boolean(!antiBanBlocked && hb.hookAlive && desiredSpecKey !== String(hb.hostSlimStartupKey || 'off')),
+    };
+
     const extraPidSet = collectExtraPids();
     const classified = classifyMemorySnapshot(rawSnap, {
       extraPidSet,
       largestConvDb,
       zeroUiaMode,
+      hostSlim,
     });
     return {
       ...classified,
       settings: {
         zeroUiaMode,
-        memoryGuard,
+        memoryGuard: {
+          ...memoryGuard,
+          hostSlim,
+        },
+        hostSlim,
       },
+      hostSlimRuntime,
+      zeroInvasiveGoEnv: buildZeroInvasiveGoEnvScript(hostSlim),
       lastOptimize,
       autoGuardStats: {
         enabled: Boolean(memoryGuard.autoTrimEnabled),
@@ -525,6 +687,12 @@ export function createMemoryManager({
             // Ignore GC error
           }
         }
+        const prefsNow = (await storage?.getPrefs?.().catch(() => null)) || {};
+        const hostSlimNow = normalizeHostMemorySlim(prefsNow?.memoryGuard?.hostSlim);
+        const hostReclaim =
+          hostSlimNow.clearHostCachesOnTrim !== false
+            ? await requestHostDeepReclaim({ timeoutMs: 900 }).catch(() => ({ attempted: false, supported: false }))
+            : { attempted: false, supported: false, reason: 'disabled' };
         const extraPidSet = collectExtraPids();
         const trimRes = await invokeNativeTrim(extraPidSet);
         const now = Date.now();
@@ -536,6 +704,7 @@ export function createMemoryManager({
           freedMb: round1(trimRes.freedMb),
           trimmedCount: Math.max(0, Math.round(Number(trimRes.trimmedCount) || 0)),
           failedCount: Math.max(0, Math.round(Number(trimRes.failedCount) || 0)),
+          hostReclaim,
         };
         lastOptimize = record;
         if (reason === 'auto') {
@@ -623,6 +792,11 @@ export function createMemoryManager({
     if (patch.intervalMin !== undefined) {
       const n = Number(patch.intervalMin);
       if (Number.isFinite(n)) guardPatch.intervalMin = Math.max(5, Math.min(180, Math.round(n)));
+    }
+    if (patch.hostSlim && typeof patch.hostSlim === 'object') {
+      const curPrefs = (await storage?.getPrefs?.().catch(() => ({}))) || {};
+      const curSlim = normalizeHostMemorySlim(curPrefs?.memoryGuard?.hostSlim);
+      guardPatch.hostSlim = normalizeHostMemorySlim({ ...curSlim, ...patch.hostSlim });
     }
     if (Object.keys(guardPatch).length > 0 && storage?.updatePrefs) {
       await storage.updatePrefs({ memoryGuard: guardPatch });

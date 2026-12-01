@@ -18,8 +18,10 @@ import {
 } from '../sidecars/agy_monitor/backend/host_i18n.mjs';
 import {
   buildMainHookScript,
+  buildNativeHudRendererScript,
   stageLiveHudAssets,
 } from '../sidecars/agy_monitor/backend/hud_injector.mjs';
+import { formatAgoText } from '../sidecars/agy_monitor/backend/sessions.mjs';
 import { resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
 
 test('host_i18n dictionary integrity: MIT curated bundle covers screenshot UI terms and dynamic patterns', () => {
@@ -329,4 +331,88 @@ test('host_i18n scripts parse cleanly and stageLiveHudAssets writes native_host_
 
   const second = await stageLiveHudAssets(paths, null, {});
   assert.equal(second.skipped, true, 'unchanged native_host_i18n.js must not be rewritten');
+});
+
+test('sidebar relative time unification: project badges, sessions formatAgoText, and host_i18n sidebar timestamps all render unified Chinese', () => {
+  const now = 1_800_000_000_000;
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  const DAY = 24 * HOUR;
+
+  // 1. sessions.mjs formatAgoText
+  assert.equal(formatAgoText(now - 20_000, now), '刚刚');
+  assert.equal(formatAgoText(now - 15 * MIN, now), '15分钟');
+  assert.equal(formatAgoText(now - 5 * HOUR, now), '5小时');
+  assert.equal(formatAgoText(now - 18 * DAY, now), '18天');
+  assert.equal(formatAgoText(now - 65 * DAY, now), '2个月');
+  assert.equal(formatAgoText(now - 362 * DAY, now), '11个月');
+  assert.equal(formatAgoText(now - 400 * DAY, now), '1年');
+
+  // 2. hud_injector.mjs fmtProjectAgo
+  const hudSrc = buildNativeHudRendererScript();
+  const fnMatch = hudSrc.match(/function fmtProjectAgo\(modifiedMs, nowMs\) \{[\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'expected fmtProjectAgo inside buildNativeHudRendererScript');
+  const fmtProjectAgo = vm.runInNewContext(`(${fnMatch[0]})`);
+  assert.deepEqual({ ...fmtProjectAgo(now - 15_000, now) }, { text: '刚刚', tier: 'active' });
+  assert.deepEqual({ ...fmtProjectAgo(now - 12 * MIN, now) }, { text: '12分钟', tier: 'active' });
+  assert.deepEqual({ ...fmtProjectAgo(now - 7 * HOUR, now) }, { text: '7小时', tier: 'active' });
+  assert.deepEqual({ ...fmtProjectAgo(now - 18 * DAY, now) }, { text: '18天', tier: 'stale' });
+  assert.deepEqual({ ...fmtProjectAgo(now - 68 * DAY, now) }, { text: '2个月', tier: 'dormant' });
+  assert.deepEqual({ ...fmtProjectAgo(now - 420 * DAY, now) }, { text: '1年', tier: 'dormant' });
+
+  // 3. host_i18n helper + live MiniDom sidebar compact time localization
+  const bundle = loadHostI18nBundle();
+  assert.equal(translateHostTextForTest('<1m', bundle), '刚刚');
+  assert.equal(translateHostTextForTest('2mo', bundle), '2个月');
+  assert.equal(translateHostTextForTest('14mo', bundle), '1年');
+  assert.equal(translateHostTextForTest('5d', bundle), null, 'short unit outside sidebar stays untouched');
+  assert.equal(translateHostTextForTest('5d', bundle, { sidebarTime: true }), '5天');
+  assert.equal(translateHostTextForTest('65d', bundle, { sidebarTime: true }), '2个月');
+  assert.equal(translateHostTextForTest('2w', bundle, { sidebarTime: true }), '2周');
+  assert.equal(translateHostTextForTest('1y', bundle, { sidebarTime: true }), '1年');
+  assert.equal(translateHostTextForTest('3D', bundle, { sidebarTime: true }), null, 'uppercase 3D must stay untouched');
+  assert.equal(translateHostTextForTest('1M', bundle, { sidebarTime: true }), null, 'uppercase 1M must stay untouched');
+
+  const { el, body, document } = createMiniDom();
+  const sJust = el('span', {}, ['<1m']);
+  const sMin = el('span', {}, ['12m']);
+  const sHour = el('span', {}, ['5h']);
+  const sDay = el('span', {}, ['19d']);
+  const sBigDay = el('span', {}, ['68d']);
+  const sMonth = el('span', {}, ['2mo']);
+  const sYear = el('span', {}, ['1y']);
+  const sUpper = el('span', {}, ['3D']);
+  const sidebarNav = el('nav', { role: 'navigation' }, [sJust, sMin, sHour, sDay, sBigDay, sMonth, sYear, sUpper]);
+  const outsideDay = el('span', {}, ['5d']);
+  body.appendChild(sidebarNav);
+  body.appendChild(outsideDay);
+
+  const sandbox = {
+    document,
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setTimeout,
+    clearTimeout,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(buildHostI18nApplyExpr(), sandbox, { filename: 'host_i18n_sidebar_time.js' });
+
+  assert.equal(sJust.textContent, '刚刚');
+  assert.equal(sMin.textContent, '12分钟');
+  assert.equal(sHour.textContent, '5小时');
+  assert.equal(sDay.textContent, '19天');
+  assert.equal(sBigDay.textContent, '2个月');
+  assert.equal(sMonth.textContent, '2个月');
+  assert.equal(sYear.textContent, '1年');
+  assert.equal(sUpper.textContent, '3D');
+  assert.equal(outsideDay.textContent, '5d');
+
+  vm.runInNewContext(buildHostI18nRestoreExpr(), sandbox, { filename: 'host_i18n_sidebar_restore.js' });
+  assert.equal(sMonth.textContent, '2mo');
+  assert.equal(sBigDay.textContent, '68d');
 });
