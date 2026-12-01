@@ -93,6 +93,7 @@ import {
 } from './backend/storage.mjs';
 import {
   clearTelemetryTransientCaches,
+  detectActiveHeavySession,
   queryBatchConvHudMetrics,
   queryRequestLogs,
   queryTelemetrySnapshot,
@@ -1924,24 +1925,11 @@ export function createMonitorHandlers({
     };
   });
 
-  register('POST', '/api/preferences/boost', async (data = {}) => {
-    const current = await store.getPrefs();
-    let patch;
-    if (typeof data.all === 'boolean') {
-      patch = {};
-      for (const k of BOOST_KEYS) {
-        patch[k] = data.all;
-      }
-    } else {
-      const src = data.boost && typeof data.boost === 'object' ? data.boost : data;
-      patch = { ...normalizeBoostConfig(current.boost) };
-      for (const k of BOOST_KEYS) {
-        if (typeof src[k] === 'boolean') {
-          patch[k] = src[k];
-        }
-      }
-    }
-    const updatedPrefs = await store.updatePrefs({ boost: patch });
+  let pendingDeferredBoost = null;
+  let deferredBoostTimer = null;
+
+  async function commitBoostConfig(nextBoost) {
+    const updatedPrefs = await store.updatePrefs({ boost: nextBoost });
     const [rulesRes, hooksRes] = await Promise.all([
       syncBoostRules(resolvedPaths, updatedPrefs.boost).catch(() => ({
         ok: false,
@@ -1957,9 +1945,126 @@ export function createMonitorHandlers({
       ok: true,
       boost: updatedPrefs.boost,
       rulesSynced: Boolean(rulesRes?.ok),
+      rulesUnchanged: Boolean(rulesRes?.unchanged),
       rulesTokens: Number(rulesRes?.tokens || 0),
       hooksSynced: Boolean(hooksRes?.ok),
+      pendingBoost: null,
     };
+  }
+
+  function clearDeferredBoostTimer() {
+    if (deferredBoostTimer) {
+      clearInterval(deferredBoostTimer);
+      deferredBoostTimer = null;
+    }
+  }
+
+  function ensureDeferredBoostTimer() {
+    if (deferredBoostTimer) return;
+    deferredBoostTimer = setInterval(async () => {
+      if (!pendingDeferredBoost) {
+        clearDeferredBoostTimer();
+        return;
+      }
+      const heavy = detectActiveHeavySession(resolvedPaths.cacheDbPath);
+      if (heavy.active) return;
+      const toApply = pendingDeferredBoost.boost;
+      pendingDeferredBoost = null;
+      clearDeferredBoostTimer();
+      try {
+        await commitBoostConfig(toApply);
+      } catch {
+        // Non-fatal deferred commit error
+      }
+    }, 25_000);
+    deferredBoostTimer.unref?.();
+  }
+
+  register('GET', '/api/boost/cache-guard', async () => {
+    const activeHeavySession = detectActiveHeavySession(resolvedPaths.cacheDbPath);
+    if (pendingDeferredBoost && !activeHeavySession.active) {
+      const toApply = pendingDeferredBoost.boost;
+      pendingDeferredBoost = null;
+      clearDeferredBoostTimer();
+      await commitBoostConfig(toApply).catch(() => {});
+    }
+    return {
+      ok: true,
+      activeHeavySession,
+      pendingBoost: pendingDeferredBoost,
+    };
+  });
+
+  register('POST', '/api/preferences/boost', async (data = {}) => {
+    const current = await store.getPrefs();
+    if (data.cancelDeferred === true) {
+      pendingDeferredBoost = null;
+      clearDeferredBoostTimer();
+      return {
+        ok: true,
+        deferred: false,
+        cancelled: true,
+        boost: normalizeBoostConfig(current.boost),
+        pendingBoost: null,
+      };
+    }
+    if (data.flushDeferred === true) {
+      const queued = pendingDeferredBoost?.boost || null;
+      pendingDeferredBoost = null;
+      clearDeferredBoostTimer();
+      if (!queued) {
+        return {
+          ok: true,
+          flushed: false,
+          boost: normalizeBoostConfig(current.boost),
+          pendingBoost: null,
+        };
+      }
+      const committed = await commitBoostConfig(queued);
+      return { ...committed, flushed: true };
+    }
+
+    const baseBoost =
+      data.defer === true && pendingDeferredBoost?.boost
+        ? normalizeBoostConfig(pendingDeferredBoost.boost)
+        : normalizeBoostConfig(current.boost);
+    let patch;
+    if (typeof data.all === 'boolean') {
+      patch = {};
+      for (const k of BOOST_KEYS) {
+        patch[k] = data.all;
+      }
+    } else {
+      const src = data.boost && typeof data.boost === 'object' ? data.boost : data;
+      patch = { ...baseBoost };
+      for (const k of BOOST_KEYS) {
+        if (typeof src[k] === 'boolean') {
+          patch[k] = src[k];
+        }
+      }
+    }
+
+    if (data.defer === true) {
+      const activeHeavySession = detectActiveHeavySession(resolvedPaths.cacheDbPath);
+      pendingDeferredBoost = {
+        boost: patch,
+        queuedAtMs: Date.now(),
+        convId: activeHeavySession.convId || '',
+        contextTokens: activeHeavySession.contextTokens || 0,
+      };
+      ensureDeferredBoostTimer();
+      return {
+        ok: true,
+        deferred: true,
+        boost: normalizeBoostConfig(current.boost),
+        pendingBoost: pendingDeferredBoost,
+        activeHeavySession,
+      };
+    }
+
+    pendingDeferredBoost = null;
+    clearDeferredBoostTimer();
+    return commitBoostConfig(patch);
   });
 
   register('GET', '/api/boost/audit-status', async () => {

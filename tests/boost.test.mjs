@@ -8,17 +8,23 @@ import zlib from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { DatabaseSync } from 'node:sqlite';
 import { createMonitorHandlers } from '../sidecars/agy_monitor/main.mjs';
 import { buildFrontendBundle } from '../sidecars/agy_monitor/backend/bundle_builder.mjs';
+import { syncBoostRules } from '../sidecars/agy_monitor/backend/config_sync.mjs';
 import { resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
+import { ensureCacheSchema, parseStepMetadataUsage } from '../sidecars/agy_monitor/backend/scan_worker.mjs';
 import { createStorage } from '../sidecars/agy_monitor/backend/storage.mjs';
+import { detectActiveHeavySession, queryRequestLogs } from '../sidecars/agy_monitor/backend/telemetry.mjs';
 import {
   BOOST_KEYS,
   BOOST_RULES_END,
   BOOST_RULES_START,
   COMPACT_MAX_BYTES,
   buildBoostRulesBlock,
+  classifyMediaFileExt,
   compactTextOutput,
+  extractCodeOutline,
   inspectAuditTelemetry,
   inspectRasterImageHeader,
   normalizeBoostConfig,
@@ -26,6 +32,7 @@ import {
   runBatchSearch,
   runChecks,
   runOptimizeAndReadImages,
+  runOptimizeMedia,
 } from '../sidecars/agy_monitor/backend/boost_tools.mjs';
 import {
   createQuotaAutoResumeWatcher,
@@ -40,10 +47,11 @@ import {
 import { evaluateSessionHandoffHook } from '../hooks/session_handoff_hook.mjs';
 import {
   buildSessionDigest,
+  extractPinnedInvariants,
   findMentionedLocalSessions,
   searchLocalSessions,
 } from '../sidecars/agy_monitor/backend/session_handoff.mjs';
-import { createBoostMcpDispatcher } from '../sidecars/agy_monitor/backend/boost_mcp.mjs';
+import { computeActiveToolKey, createBoostMcpDispatcher } from '../sidecars/agy_monitor/backend/boost_mcp.mjs';
 import { BOOST_ITEMS, createBoostHub } from '../sidecars/agy_monitor/frontend/components/boost_hub.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -136,6 +144,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.doesNotMatch(rulesText, /boost_quick_outline/);
   assert.doesNotMatch(rulesText, /boost_compact_run/);
   assert.doesNotMatch(rulesText, /boost_read_image/);
+  assert.doesNotMatch(rulesText, /boost_compress_media/);
   assert.doesNotMatch(rulesText, /boost_audit_status/);
   assert.doesNotMatch(rulesText, /boost_read_session/);
   assert.doesNotMatch(rulesText, /工程纪律/);
@@ -160,6 +169,7 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
   assert.doesNotMatch(rulesText, /boost_quick_outline/);
   assert.doesNotMatch(rulesText, /boost_compact_run/);
   assert.match(rulesText, /boost_read_image/);
+  assert.match(rulesText, /boost_compress_media/);
   assert.match(rulesText, /boost_audit_status/);
   assert.match(rulesText, /boost_read_session/);
   assert.match(rulesText, /工程纪律/);
@@ -331,7 +341,7 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
   list = await dispatch({ jsonrpc: '2.0', id: 31, method: 'tools/list' });
   assert.deepEqual(
     list.result.tools.map((x) => x.name),
-    ['boost_read_image'],
+    ['boost_read_image', 'boost_compress_media'],
   );
 
   // Enable only auditSaver -> exposes boost_audit_status
@@ -350,10 +360,10 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
     ['boost_read_session'],
   );
 
-  // Enable all MCP-backed features -> exposes all 6 active tools
+  // Enable all MCP-backed features -> exposes all 7 active tools
   flags = { batchOps: true, ttftBoost: true, auditSaver: true, sessionHandoff: true };
   list = await dispatch({ jsonrpc: '2.0', id: 4, method: 'tools/list' });
-  assert.equal(list.result.tools.length, 6);
+  assert.equal(list.result.tools.length, 7);
 
   // Real stdio subprocess initialize + tools/list
   const stdout = await new Promise((resolve, reject) => {
@@ -426,7 +436,7 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
         } else if (msg.id === 2) {
           clearTimeout(timer);
           try {
-            assert.deepEqual(msg.result.tools.map((x) => x.name), ['boost_read_image']);
+            assert.deepEqual(msg.result.tools.map((x) => x.name), ['boost_read_image', 'boost_compress_media']);
             child.stdin.end();
             resolve();
           } catch (e) {
@@ -891,6 +901,159 @@ test('ttftBoost: boost_read_image compresses 1600x900 PNG to <=1280px WebP/JPEG,
   assert.equal(callRes.result.content.length, 2);
   assert.equal(callRes.result.content[0].type, 'text');
   assert.equal(callRes.result.content[1].type, 'image');
+});
+
+test('ttftBoost: boost_compress_media classifies media, falls back without ffmpeg, compresses video+audio with cache, and gates via MCP', async (t) => {
+  const { root, paths } = makeTempPaths(t);
+  const cacheDir = path.join(paths.pluginDataDir, 'ttft_media_cache');
+
+  // 1. Extension classifier
+  assert.deepEqual(classifyMediaFileExt('demo.MKV'), { kind: 'video', ext: '.mkv' });
+  assert.deepEqual(classifyMediaFileExt('clip.mp4'), { kind: 'video', ext: '.mp4' });
+  assert.deepEqual(classifyMediaFileExt('voice.wav'), { kind: 'audio', ext: '.wav' });
+  assert.deepEqual(classifyMediaFileExt('song.MP3'), { kind: 'audio', ext: '.mp3' });
+  assert.equal(classifyMediaFileExt('shot.png'), null);
+  assert.equal(classifyMediaFileExt('doc.pdf'), null);
+
+  // 2. Small MP4/MP3 passthrough + non-media rejection
+  const tinyMp4 = path.join(root, 'tiny.mp4');
+  const tinyMp3 = path.join(root, 'tiny.mp3');
+  const docPdf = path.join(root, 'doc.pdf');
+  fs.writeFileSync(tinyMp4, Buffer.alloc(1024, 0x11));
+  fs.writeFileSync(tinyMp3, Buffer.alloc(1024, 0x22));
+  fs.writeFileSync(docPdf, '%PDF-1.4\n', 'utf8');
+
+  const smallRes = await runOptimizeMedia({
+    paths: [tinyMp4, tinyMp3, docPdf],
+    cacheDir,
+  });
+  assert.equal(smallRes.ok, true);
+  assert.equal(smallRes.count, 2);
+  assert.equal(smallRes.media[0].engine, 'passthrough');
+  assert.equal(smallRes.media[0].optimizedPath, tinyMp4);
+  assert.equal(smallRes.media[1].engine, 'passthrough');
+  assert.equal(smallRes.media[2].ok, false);
+
+  // 3. Missing ffmpeg graceful passthrough (never crashes or blocks reading)
+  const dummyMkv = path.join(root, 'screen.mkv');
+  fs.writeFileSync(dummyMkv, Buffer.alloc(2048, 0x33));
+  const noFfmpegRes = await runOptimizeMedia({
+    paths: [dummyMkv],
+    cacheDir,
+    ffmpegBin: 'nonexistent_ffmpeg_bin_agy_test',
+  });
+  assert.equal(noFfmpegRes.ok, true);
+  assert.equal(noFfmpegRes.missingFfmpeg, true);
+  assert.equal(noFfmpegRes.media[0].engine, 'passthrough-no-ffmpeg');
+  assert.equal(noFfmpegRes.media[0].optimizedPath, dummyMkv);
+
+  // 4. MCP gating: disabled when ttftBoost=false, enabled when ttftBoost=true
+  let enabled = false;
+  const dispatch = createBoostMcpDispatcher({
+    corePaths: paths,
+    getBoostConfig: () => ({ batchOps: false, ttftBoost: enabled, auditSaver: false }),
+  });
+  const blocked = await dispatch({
+    jsonrpc: '2.0',
+    id: 201,
+    method: 'tools/call',
+    params: { name: 'boost_compress_media', arguments: { paths: [tinyMp4] } },
+  });
+  assert.equal(blocked.result.isError, true);
+
+  enabled = true;
+  const allowed = await dispatch({
+    jsonrpc: '2.0',
+    id: 202,
+    method: 'tools/call',
+    params: { name: 'boost_compress_media', arguments: { paths: [tinyMp4] } },
+  });
+  assert.equal(allowed.result.isError, undefined);
+  assert.match(allowed.result.content[0].text, /首字优化·音视频/);
+
+  // 5. Real ffmpeg compression + cache hit when host has ffmpeg installed
+  const hasFfmpeg = await new Promise((resolve) => {
+    execFile('ffmpeg', ['-version'], { timeout: 4000 }, (err) => resolve(!err));
+  });
+  if (hasFfmpeg) {
+    const synVideo = path.join(root, 'syn_recording.mkv');
+    const synAudio = path.join(root, 'syn_voice.wav');
+    await new Promise((resolve, reject) => {
+      execFile(
+        'ffmpeg',
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc2=size=1920x1080:rate=30:duration=3',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=440:duration=3',
+          '-c:v',
+          'mpeg4',
+          '-q:v',
+          '2',
+          '-c:a',
+          'pcm_s16le',
+          synVideo,
+        ],
+        { timeout: 20000 },
+        (err) => (err ? reject(err) : resolve()),
+      );
+    });
+    await new Promise((resolve, reject) => {
+      execFile(
+        'ffmpeg',
+        ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-ar', '44100', '-ac', '2', synAudio],
+        { timeout: 10000 },
+        (err) => (err ? reject(err) : resolve()),
+      );
+    });
+
+    const first = await runOptimizeMedia({
+      paths: [synVideo, synAudio],
+      fps: 1,
+      maxEdge: 1280,
+      crf: 30,
+      cacheDir,
+    });
+    assert.equal(first.ok, true);
+    assert.equal(first.count, 2);
+    assert.equal(first.missingFfmpeg, false);
+    assert.equal(first.media[0].kind, 'video');
+    assert.equal(first.media[0].cached, false);
+    assert.ok(
+      first.media[0].optimizedBytes < first.media[0].originalBytes * 0.35,
+      `Expected >65% video reduction, got ${first.media[0].originalBytes} -> ${first.media[0].optimizedBytes}`,
+    );
+    assert.ok(fs.existsSync(first.media[0].optimizedPath));
+
+    assert.equal(first.media[1].kind, 'audio');
+    assert.equal(first.media[1].cached, false);
+    assert.ok(
+      first.media[1].optimizedBytes < first.media[1].originalBytes * 0.2,
+      `Expected >80% audio reduction, got ${first.media[1].originalBytes} -> ${first.media[1].optimizedBytes}`,
+    );
+    assert.ok(fs.existsSync(first.media[1].optimizedPath));
+
+    // Second call hits SHA-1 cache immediately
+    const second = await runOptimizeMedia({
+      paths: [synVideo, synAudio],
+      fps: 1,
+      maxEdge: 1280,
+      crf: 30,
+      cacheDir,
+    });
+    assert.equal(second.ok, true);
+    assert.equal(second.media[0].cached, true);
+    assert.equal(second.media[0].engine, 'cache');
+    assert.equal(second.media[1].cached, true);
+    assert.equal(second.media[1].engine, 'cache');
+  }
 });
 
 test('auditSaver: inspectAuditTelemetry parses Stage 1/2/3 & ignores decimal 429, detects 4x agents/, and exposes HTTP + MCP status', async (t) => {
@@ -1474,4 +1637,198 @@ test('sessionHandoff: cleans CHECKPOINT + post-compaction dialogue, strips think
   const parsedStdio = JSON.parse(stdioOut.trim());
   assert.equal(parsedStdio.injectSteps?.length, 1);
   assert.match(parsedStdio.injectSteps[0].systemMessage.systemMessage, /boost_read_session/);
+});
+
+test('Gemini efficiency pack: outline search, subagent downgrade rule, thinking_tokens + cacheDropReason, prefix cache guard, and modular pinned handoff', async (t) => {
+  const { root, paths } = makeTempPaths(t);
+
+  // 1. Structural outline search & single-file search in boost_batch_search + calibrated nativeFastIo rule
+  const sampleSrc = path.join(root, 'engine.mjs');
+  fs.writeFileSync(
+    sampleSrc,
+    [
+      '// header comment',
+      'export class QuotaEngine {',
+      '  run() {}',
+      '}',
+      'export async function computeScore(x) {',
+      '  return x * 2;',
+      '}',
+      'const helperArrow = (v) => v + 1;',
+    ].join('\n'),
+    'utf8',
+  );
+  const outlineRes = await runBatchSearch({
+    cwd: root,
+    queries: [
+      { type: 'outline', path: 'engine.mjs' },
+      { type: 'text', path: 'engine.mjs', pattern: 'computeScore' },
+    ],
+  });
+  assert.equal(outlineRes.ok, true);
+  assert.match(outlineRes.text, /\[totalLines=8, symbols=3\]/);
+  assert.match(outlineRes.text, /L2: export class QuotaEngine/);
+  assert.match(outlineRes.text, /L5: export async function computeScore/);
+  assert.match(outlineRes.text, /L8: const helperArrow/);
+  assert.match(outlineRes.text, /computeScore/);
+  assert.equal(extractCodeOutline('def foo():\n  pass\n# Title\n').symbols.length, 2);
+
+  const fastRule = buildBoostRulesBlock({ nativeFastIo: true });
+  assert.match(fastRule, /Model: "flash"/);
+  assert.doesNotMatch(fastRule, /思考档位|xhigh|切档/i, 'Must never force or nag user thinking tier');
+
+  // 2. Prefix-cache-safe MCP tool key & byte-identical syncBoostRules guard
+  assert.equal(
+    computeActiveToolKey({ batchOps: true, quotaAutoResume: false, nativeFastIo: false }),
+    computeActiveToolKey({ batchOps: true, quotaAutoResume: true, nativeFastIo: true, dangerGuard: true }),
+    'Toggling non-MCP flags must NOT change active MCP tool key',
+  );
+  assert.notEqual(
+    computeActiveToolKey({ batchOps: true }),
+    computeActiveToolKey({ batchOps: true, ttftBoost: true }),
+  );
+  const rSync1 = await syncBoostRules(paths, { batchOps: true });
+  assert.equal(rSync1.ok, true);
+  assert.equal(rSync1.unchanged, false);
+  const rSync2 = await syncBoostRules(paths, { batchOps: true, quotaAutoResume: true, dangerGuard: true });
+  assert.equal(rSync2.ok, true);
+  assert.equal(rSync2.unchanged, true, 'Identical managed rules block must skip file rewrite');
+
+  // 3. Thinking tokens protobuf extraction + request logs cacheDropReason + active heavy session deferred boost
+  const encodeVarint = (val) => {
+    const out = [];
+    let v = BigInt(val);
+    while (v >= 0x80n) {
+      out.push(Number((v & 0x7fn) | 0x80n));
+      v >>= 7n;
+    }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const encodeFieldVarint = (fieldNum, val) => Buffer.concat([encodeVarint((fieldNum << 3) | 0), encodeVarint(val)]);
+  const encodeFieldBytes = (fieldNum, buf) => Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
+  const usagePayload = Buffer.concat([
+    encodeFieldVarint(3, 3085),
+    encodeFieldVarint(9, 1335),
+    encodeFieldVarint(10, 1750),
+  ]);
+  const metaBlob = encodeFieldBytes(9, usagePayload);
+  assert.deepEqual(parseStepMetadataUsage(metaBlob), {
+    outputTokens: 3085,
+    thinkingTokens: 1335,
+    visibleOutputTokens: 1750,
+  });
+
+  // Seed cacheDb with active heavy session + cache-drop scenarios
+  fs.mkdirSync(path.dirname(paths.cacheDbPath), { recursive: true });
+  const cacheDb = new DatabaseSync(paths.cacheDbPath);
+  ensureCacheSchema(cacheDb);
+  const nowMs = Date.now();
+  cacheDb
+    .prepare(
+      `INSERT INTO step_ledger (
+         conv_id, step_index, step_type, created_at_ms, model, upstream_model,
+         input_tokens, cache_read_tokens, output_tokens, thinking_tokens, duration_ms, ttft_ms, status
+       ) VALUES (?, ?, 'PLANNER_RESPONSE', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DONE')`,
+    )
+    .run('conv-heavy', 1, nowMs - 60_000, 'gemini-4-neon', 'gemini-4-neon', 5000, 115000, 3085, 1335, 26000, 5800);
+  cacheDb
+    .prepare(
+      `INSERT INTO step_ledger (
+         conv_id, step_index, step_type, created_at_ms, model, upstream_model,
+         input_tokens, cache_read_tokens, output_tokens, thinking_tokens, duration_ms, ttft_ms, status
+       ) VALUES (?, ?, 'PLANNER_RESPONSE', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'DONE')`,
+    )
+    .run('conv-heavy', 2, nowMs - 20_000, 'gemini-4-neon', 'gemini-4-neon', 122000, 0, 1000, 800, 18000, 12000);
+  cacheDb
+    .prepare(
+      `INSERT INTO conv_latest_metrics (
+         conv_id, latest_model, latest_upstream_model, latest_context_tokens, last_step_at_ms
+       ) VALUES (?, 'gemini-4-neon', 'gemini-4-neon', 123000, ?)`,
+    )
+    .run('conv-heavy', nowMs - 20_000);
+  cacheDb.close();
+
+  const reqLogs = queryRequestLogs(paths.cacheDbPath, { scope: 'global', range: 'today', nowMs });
+  assert.equal(reqLogs.items.length, 2);
+  assert.equal(reqLogs.items[0].thinkingTokens, 800);
+  assert.equal(reqLogs.items[0].visibleOutput, 200);
+  assert.equal(reqLogs.items[0].thinkingPct, 80);
+  assert.equal(reqLogs.items[0].cacheDropReason, 'prefix_break');
+  assert.equal(reqLogs.items[1].thinkingTokens, 1335);
+  assert.equal(reqLogs.items[1].cacheDropReason, null);
+
+  const heavy = detectActiveHeavySession(paths.cacheDbPath, { nowMs });
+  assert.equal(heavy.active, true);
+  assert.equal(heavy.convId, 'conv-heavy');
+  assert.equal(heavy.contextTokens, 123000);
+
+  // Deferred boost apply via HTTP handler: does NOT touch user_prefs/rules while deferred, then flushes cleanly
+  const store = createStorage(paths);
+  const routes = createMonitorHandlers({ paths, storage: store });
+  const guardBefore = await routes.get('GET /api/boost/cache-guard')({});
+  assert.equal(guardBefore.activeHeavySession.active, true);
+  assert.equal(guardBefore.pendingBoost, null);
+
+  const deferredRes = await routes.get('POST /api/preferences/boost')({ batchOps: true, defer: true });
+  assert.equal(deferredRes.ok, true);
+  assert.equal(deferredRes.deferred, true);
+  assert.equal(deferredRes.boost.batchOps, false, 'Live boost stays untouched while deferred');
+  assert.equal(deferredRes.pendingBoost.boost.batchOps, true);
+
+  const flushedRes = await routes.get('POST /api/preferences/boost')({ flushDeferred: true });
+  assert.equal(flushedRes.ok, true);
+  assert.equal(flushedRes.flushed, true);
+  assert.equal(flushedRes.boost.batchOps, true);
+  assert.equal(flushedRes.pendingBoost, null);
+
+  // 4. Modular selective handoff: verbatim pinned invariants + dropTopics folding + preserve protection
+  const modConvId = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const modLogsDir = path.join(paths.appDataDir, 'brain', modConvId, '.system_generated', 'logs');
+  fs.mkdirSync(modLogsDir, { recursive: true });
+  const modSteps = [
+    { step_index: 1, type: 'USER_INPUT', content: '<USER_REQUEST>先帮我把旧的 desktop_pet 图标换一下，注意不要修改 user_prefs.json</USER_REQUEST>' },
+    {
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      content: '已完成旧的 desktop_pet 图标替换。',
+      tool_calls: [{ name: 'edit_file', args: { Path: 'sidecars/pet.js', Target: 'a', Replacement: 'b' } }],
+    },
+    { step_index: 3, type: 'USER_INPUT', content: '<USER_REQUEST>现在开始做 cache_guard 模块，必须保持零封号风险</USER_REQUEST>' },
+    {
+      step_index: 4,
+      type: 'PLANNER_RESPONSE',
+      content: '正在实现 cache_guard',
+      tool_calls: [
+        { name: 'edit_file', args: { Path: 'sidecars/agy_monitor/main.mjs', Target: 'x', Replacement: 'y' } },
+        { name: 'run_command', args: { CommandLine: 'npm test' } },
+      ],
+    },
+    { step_index: 5, type: 'GENERIC', content: 'Command exited with code 0.\nℹ pass 151\nℹ fail 0' },
+  ];
+  fs.writeFileSync(
+    path.join(modLogsDir, 'transcript.jsonl'),
+    modSteps.map((s) => JSON.stringify(s)).join('\n') + '\n',
+    'utf8',
+  );
+
+  const inv = extractPinnedInvariants(modSteps, modSteps);
+  assert.ok(inv.activeFiles.some((f) => f.includes('sidecars/agy_monitor/main.mjs')));
+  assert.ok(inv.constraints.some((c) => c.includes('不要修改 user_prefs.json')));
+  assert.ok(inv.constraints.some((c) => c.includes('必须保持零封号风险')));
+  assert.match(inv.latestCheck || '', /npm test -> pass=151, fail=0/);
+
+  const modDigest = await buildSessionDigest({
+    appDataDir: paths.appDataDir,
+    target: modConvId,
+    dropTopics: 'desktop_pet',
+    preserve: 'cache_guard',
+    excludeActiveTurn: false,
+  });
+  assert.equal(modDigest.ok, true);
+  assert.match(modDigest.text, /核心保活锚点/);
+  assert.match(modDigest.text, /不要修改 user_prefs\.json/);
+  assert.match(modDigest.text, /已收尾\/折叠模块/);
+  assert.match(modDigest.text, /desktop_pet/);
+  assert.match(modDigest.text, /cache_guard/);
 });

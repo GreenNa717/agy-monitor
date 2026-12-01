@@ -18,6 +18,7 @@ import {
   runBatchSearch,
   runChecks,
   runOptimizeAndReadImages,
+  runOptimizeMedia,
 } from './boost_tools.mjs';
 import { runReadSessionTool } from './session_handoff.mjs';
 
@@ -34,7 +35,7 @@ const TOOL_SPECS = [
     feature: 'batchOps',
     definition: {
       name: 'boost_batch_search',
-      description: 'Run up to 20 concurrent text, regex, glob, fuzzy, or read-only git searches in one call.',
+      description: 'Run up to 20 concurrent text, regex, glob, fuzzy, outline (file symbols + line numbers), or read-only git searches in one call.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -45,7 +46,7 @@ const TOOL_SPECS = [
             items: {
               type: 'object',
               properties: {
-                type: { type: 'string', enum: ['text', 'regex', 'glob', 'fuzzy', 'git'] },
+                type: { type: 'string', enum: ['text', 'regex', 'glob', 'fuzzy', 'outline', 'git'] },
                 pattern: { type: 'string' },
                 path: { type: 'string' },
                 glob: { type: 'string' },
@@ -53,7 +54,6 @@ const TOOL_SPECS = [
                 outputMode: { type: 'string', enum: ['content', 'files_with_matches'] },
                 maxResults: { type: 'integer' },
               },
-              required: ['pattern'],
             },
           },
         },
@@ -173,6 +173,37 @@ const TOOL_SPECS = [
     },
   },
   {
+    feature: 'ttftBoost',
+    definition: {
+      name: 'boost_compress_media',
+      description:
+        'Compress local video (default 1fps <=1280px lightweight MP4, matching Gemini 1fps video sampling) or audio (mono 16kHz 32kbps MP3) via ffmpeg and return cached lightweight file paths for read_file, eliminating multi-MB per-turn TTFT slowdowns.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cwd: { type: 'string', description: 'Optional base working directory' },
+          path: { type: 'string', description: 'Single local video/audio file path' },
+          paths: {
+            type: 'array',
+            description: 'Up to 4 local video/audio paths (.mkv/.mp4/.webm/.mov/.wav/.mp3/.m4a/.flac/.ogg)',
+            items: { type: 'string' },
+          },
+          fps: { type: 'number', description: 'Video frame rate (0.5-5, default 1 matching Gemini video sampling)' },
+          maxEdge: { type: 'integer', description: 'Video max longest edge in pixels (480-1920, default 1280)' },
+          crf: { type: 'integer', description: 'H.264 CRF quality (22-38, default 30; lower = sharper)' },
+          keepAudio: { type: 'boolean', description: 'Keep compressed mono audio track in video (default false for screen recordings)' },
+          bitrateKbps: { type: 'integer', description: 'Audio bitrate kbps (16-128, default 32)' },
+          startSec: { type: 'integer', description: 'Optional trim start offset in seconds (default 0)' },
+          maxDurationSec: { type: 'integer', description: 'Optional max duration in seconds (0 = full, max 1800)' },
+        },
+      },
+    },
+    async handler(args, _boost, ctx) {
+      const cacheDir = ctx?.paths?.pluginDataDir ? path.join(ctx.paths.pluginDataDir, 'ttft_media_cache') : '';
+      return runOptimizeMedia({ ...args, cacheDir });
+    },
+  },
+  {
     feature: 'auditSaver',
     definition: {
       name: 'boost_audit_status',
@@ -229,6 +260,14 @@ const TOOL_SPECS = [
             type: 'boolean',
             description: 'Ignore CHECKPOINTs and output the entire cleaned session (default false).',
           },
+          preserve: {
+            type: 'string',
+            description: 'Comma-separated keywords/files to prioritize in verbatim pinned invariants & protect from module folding.',
+          },
+          dropTopics: {
+            type: 'string',
+            description: 'Comma-separated finished/irrelevant module keywords whose intermediate turns can be folded into 1-line conclusions.',
+          },
           scope: {
             type: 'string',
             enum: ['all', 'qa', 'summary', 'tools'],
@@ -256,6 +295,13 @@ const TOOL_SPECS = [
 ];
 
 const SPEC_BY_NAME = new Map(TOOL_SPECS.map((s) => [s.definition.name, s]));
+
+export function computeActiveToolKey(boost) {
+  const b = normalizeBoostConfig(boost);
+  return TOOL_SPECS.filter((s) => b[s.feature] === true)
+    .map((s) => s.definition.name)
+    .join(',');
+}
 
 export function createBoostMcpDispatcher({ corePaths, getBoostConfig } = {}) {
   const paths = corePaths || resolvePaths();
@@ -379,16 +425,16 @@ async function runStdioServer() {
 
   let initialized = false;
   let closed = false;
-  let lastBoostKey = JSON.stringify(readBoostConfigSync(paths.userPrefsFile));
+  let lastToolKey = computeActiveToolKey(readBoostConfigSync(paths.userPrefsFile));
   let watcher = null;
   let debounceTimer = null;
   let pollTimer = null;
 
   const notifyIfBoostChanged = () => {
     if (closed || !initialized) return;
-    const nextKey = JSON.stringify(readBoostConfigSync(paths.userPrefsFile));
-    if (nextKey === lastBoostKey) return;
-    lastBoostKey = nextKey;
+    const nextKey = computeActiveToolKey(readBoostConfigSync(paths.userPrefsFile));
+    if (nextKey === lastToolKey) return;
+    lastToolKey = nextKey;
     try {
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`);
     } catch {
@@ -429,7 +475,7 @@ async function runStdioServer() {
   const startWatching = () => {
     if (closed || initialized) return;
     initialized = true;
-    lastBoostKey = JSON.stringify(readBoostConfigSync(paths.userPrefsFile));
+    lastToolKey = computeActiveToolKey(readBoostConfigSync(paths.userPrefsFile));
     tryAttachWatcher();
     // Lightweight unref'd fallback poll handles pre-existing missing dirs & network/atomic rename edge cases.
     pollTimer = setInterval(() => {
@@ -467,7 +513,7 @@ async function runStdioServer() {
     if (parsed?.method === 'initialize' || parsed?.method === 'notifications/initialized') {
       startWatching();
     } else if (parsed?.method === 'tools/list') {
-      lastBoostKey = JSON.stringify(readBoostConfigSync(paths.userPrefsFile));
+      lastToolKey = computeActiveToolKey(readBoostConfigSync(paths.userPrefsFile));
     }
   });
 }

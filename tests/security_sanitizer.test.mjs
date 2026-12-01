@@ -205,7 +205,8 @@ test('storage defaults, custom activePaletteId, palettes CRUD, and raster/thumbn
   const storage = createStorage(paths);
 
   const initialThemes = await storage.getThemes();
-  assert.equal(initialThemes.activeWallpaperId, 'wp-1');
+  assert.equal(initialThemes.activeWallpaperId, null);
+  assert.equal(initialThemes.backdropEnabled, false);
   assert.equal(initialThemes.opacity, 100);
   assert.equal(initialThemes.blur, 0);
   assert.equal(initialThemes.dim, 0);

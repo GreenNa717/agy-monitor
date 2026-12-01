@@ -605,12 +605,22 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         tdIn.title = `总输入 ${row.totalInput.toLocaleString("en-US")}（缓存命中 ${row.cacheRead.toLocaleString("en-US")} + 未命中 ${row.uncachedInput.toLocaleString("en-US")}）`;
       }
 
-      // 4. 输出
+      // 4. 输出 (含精确思考/可见拆分)
       const tdOut = document.createElement("td");
       tdOut.className = "col-num is-mono";
-      tdOut.textContent = row.output > 0 ? row.output.toLocaleString("en-US") : "0";
+      const outLabel = row.output > 0 ? row.output.toLocaleString("en-US") : "0";
+      if (typeof row.thinkingTokens === "number" && row.thinkingTokens > 0 && typeof row.thinkingPct === "number") {
+        tdOut.textContent = row.thinkingPct >= 20 ? `${outLabel} (思${row.thinkingPct}%)` : outLabel;
+        const visOut =
+          typeof row.visibleOutput === "number"
+            ? row.visibleOutput
+            : Math.max(0, row.output - row.thinkingTokens);
+        tdOut.title = `总输出 ${outLabel} = 思考 ${row.thinkingTokens.toLocaleString("en-US")} (${row.thinkingPct}%) + 可见/工具 ${visOut.toLocaleString("en-US")}`;
+      } else {
+        tdOut.textContent = outLabel;
+      }
 
-      // 5. 缓存命中率
+      // 5. 缓存命中率 (附活跃会话缓存掉底诊断)
       const tdHit = document.createElement("td");
       tdHit.className = "col-center";
       if (row.cacheHitPct === null || row.cacheHitPct === undefined) {
@@ -621,7 +631,16 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         const hitPct = Number(row.cacheHitPct);
         const hitTier = hitPct >= 70 ? "is-high" : hitPct >= 30 ? "is-mid" : "is-low";
         hitPill.className = `req-hit-pill ${hitTier}`;
-        hitPill.textContent = `${hitPct}%`;
+        const dropLabels = {
+          prefix_break: { tag: " 击穿", tip: "活跃对话内前缀缓存骤降（可能是规则/MCP 变动或上游路由漂移）" },
+          idle_ttl: { tag: " 过期", tip: "与上轮间隔超过 5 分钟，服务端隐式缓存过期重算" },
+          model_switch: { tag: " 切模", tip: "切换模型/档位导致前缀缓存重算" },
+        };
+        const dropInfo = row.cacheDropReason ? dropLabels[row.cacheDropReason] : null;
+        hitPill.textContent = dropInfo ? `${hitPct}%${dropInfo.tag}` : `${hitPct}%`;
+        if (dropInfo) {
+          hitPill.title = `${hitPct}% · ${dropInfo.tip}`;
+        }
         tdHit.appendChild(hitPill);
       }
 
@@ -636,15 +655,17 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         tdCost.title = "按 API 公开单价估算参考";
       }
 
-      // 7. 首字 (TTFT)
+      // 7. 首字 (TTFT - 注明含隐藏思考等待)
       const tdTtft = document.createElement("td");
       tdTtft.className = "col-num is-mono";
       tdTtft.textContent = formatTtftMs(row.ttftMs);
       if (!row.ttftMs) {
         tdTtft.classList.add("is-muted");
         tdTtft.title = "当前会话库未记录首字时间 (TTFT)";
+      } else if (typeof row.thinkingTokens === "number" && row.thinkingTokens > 0) {
+        tdTtft.title = `首字延迟 (TTFT) ${formatTtftMs(row.ttftMs)}（${row.ttftMs}ms；含隐藏思考等待，本轮思考 ${row.thinkingTokens.toLocaleString("en-US")} tok / 占 ${row.thinkingPct ?? 0}%）`;
       } else {
-        tdTtft.title = `首字延迟 (TTFT) ${formatTtftMs(row.ttftMs)}（${row.ttftMs}ms）`;
+        tdTtft.title = `首字延迟 (TTFT) ${formatTtftMs(row.ttftMs)}（${row.ttftMs}ms；注：含模型隐藏思考耗时）`;
       }
 
       // 8. 耗时
@@ -659,7 +680,7 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
             : "当前记录暂无精确结束时刻";
       } else if (row.ttftMs && row.durationMs > row.ttftMs) {
         const streamMs = row.durationMs - row.ttftMs;
-        tdDur.title = `总耗时 ${formatDurationMs(row.durationMs)}（首字 ${formatTtftMs(row.ttftMs)} + 生成 ${formatDurationMs(streamMs)}）`;
+        tdDur.title = `总耗时 ${formatDurationMs(row.durationMs)}（含思考首字 ${formatTtftMs(row.ttftMs)} + 后续输出 ${formatDurationMs(streamMs)}）`;
       } else {
         tdDur.title = `端到端总耗时 ${row.durationMs}ms`;
       }
@@ -671,11 +692,15 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         tdSpeed.textContent = `${Number(row.tokPerSec).toFixed(1)}`;
         const streamMs =
           row.ttftMs && row.durationMs > row.ttftMs ? row.durationMs - row.ttftMs : 0;
-        if (streamMs >= 500 && row.output > 0) {
+        const thinkNote =
+          typeof row.thinkingTokens === "number" && row.thinkingTokens > 0
+            ? `；其中思考 ${row.thinkingTokens} tok (${row.thinkingPct ?? 0}%)`
+            : "";
+        if (streamMs >= 1500 && row.output > 0) {
           const streamTokS = (row.output / (streamMs / 1000)).toFixed(1);
-          tdSpeed.title = `${Number(row.tokPerSec).toFixed(1)} tok/s（端到端：${row.output} tokens / ${(row.durationMs / 1000).toFixed(1)}s；纯生成约 ${streamTokS} tok/s）`;
+          tdSpeed.title = `${Number(row.tokPerSec).toFixed(1)} tok/s（端到端：${row.output} tokens / ${(row.durationMs / 1000).toFixed(1)}s${thinkNote}；首字后约 ${streamTokS} tok/s）`;
         } else {
-          tdSpeed.title = `${Number(row.tokPerSec).toFixed(1)} tok/s（输出 ${row.output} tokens / ${(row.durationMs / 1000).toFixed(1)}s）`;
+          tdSpeed.title = `${Number(row.tokPerSec).toFixed(1)} tok/s（端到端：${row.output} tokens / ${(row.durationMs / 1000).toFixed(1)}s${thinkNote}；短输出轮受首字与思考等待影响偏低）`;
         }
       } else {
         tdSpeed.textContent = "—";

@@ -275,9 +275,16 @@ test('hud_injector: embedded scripts are valid JS, support Scheme 3 persistent w
     assert.equal(themes.hudInjectionMode, 'uia');
     assert.equal(themes.hudAutoReinject, false);
     assert.equal(themes.hostThemeMode, 'backdrop');
+    assert.equal(themes.backdropEnabled, false);
+    assert.equal(themes.activeWallpaperId, null);
 
     // Stage live wallpaper CSS for Scheme 3 (inject) and verify clear on backdrop/disabled
-    const stagedOn = await stageLiveWallpaperCss(paths, { ...themes, hostThemeMode: 'inject' });
+    const stagedOn = await stageLiveWallpaperCss(paths, {
+      ...themes,
+      backdropEnabled: true,
+      activeWallpaperId: 'wp-1',
+      hostThemeMode: 'inject',
+    });
     assert.equal(stagedOn.staged, true);
     assert.equal(stagedOn.hasCss, true);
     assert.equal(fs.existsSync(paths.nativeWallpaperCssFile), true);
@@ -316,7 +323,8 @@ test('hud_injector: embedded scripts are valid JS, support Scheme 3 persistent w
     const unlockRes = await routes.get('POST /api/preferences/anti-ban')({ level: 'off' });
     assert.equal(unlockRes.ok, true);
 
-    // Scheme 3 backdrop action installs app.asar hook and stages live CSS
+    // Enable a wallpaper and switch to Scheme 3 backdrop action -> installs app.asar hook and stages live CSS
+    await storage.saveThemes({ backdropEnabled: true, activeWallpaperId: 'wp-1' });
     const backdropActionHandler = routes.get('POST /api/theme/backdrop/action');
     assert.equal(typeof backdropActionHandler, 'function');
     const injectRes = await backdropActionHandler({ action: 'inject_sync', hostThemeMode: 'inject' });

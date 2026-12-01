@@ -114,6 +114,10 @@ test('AgyBackdrop.cs prevents re-entrant orphaned HUD/Backdrop windows', () => {
   assert.match(popClassSrc, /缓存命中/);
   assert.match(popClassSrc, /上游模型/);
   assert.match(popClassSrc, /上下文占用/);
+  assert.match(popClassSrc, /账号剩余额度/);
+  assert.match(src, /internal\s+sealed\s+class\s+HudQuotaBucket/, 'HudQuotaBucket class missing');
+  assert.match(src, /_quotaPill/, 'HudOverlayWindow must render dual-ring _quotaPill');
+  assert.match(src, /CopyQuotaFrom\(_hudTelemetry\)/, 'ResolveTelemetryForWindow must preserve quota across sessions');
 
   // 11. v1.0.7 zero mouse-injection, hover console guide card, dual-monitor/Wallpaper-Engine Z-order kill-switch, and Chinese usage popup occlusion
   assert.doesNotMatch(src, /SendInput\s*\(/, 'AgyBackdrop.cs must not inject synthetic mouse clicks via SendInput');

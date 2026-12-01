@@ -701,7 +701,7 @@ export function createThemeStudio({
     palettes: BUILTIN_PALETTES.map((p) => ({ ...p, colors: { ...p.colors } })),
     colors: { ...BUILTIN_PALETTES[0].colors },
     syncGlobal: true,
-    backdropEnabled: true,
+    backdropEnabled: false,
     hudEnabled: true,
     hudInjectionMode: "uia",
     hudAutoReinject: false,
@@ -709,7 +709,7 @@ export function createThemeStudio({
     cdpPort: 9229,
     hostBlendPct: 25,
     backdropStatus: null,
-    activeWallpaperId: "wp-1",
+    activeWallpaperId: null,
     customWallpapers: [],
     opacity: 100,
     blur: 0,
@@ -2173,10 +2173,19 @@ export function createThemeStudio({
   if (backdropToggleBtn) {
     const onBackdropToggle = async () => {
       mutationSeq += 1;
+      const prevWpId = state.activeWallpaperId;
       state.backdropEnabled = !state.backdropEnabled;
+      if (state.backdropEnabled && !state.activeWallpaperId && BUILTIN_WALLPAPERS.length > 0) {
+        state.activeWallpaperId = BUILTIN_WALLPAPERS[0].id;
+      }
       applyTheme();
       renderBackdropCompanion();
       try {
+        if (state.backdropEnabled && !prevWpId && state.activeWallpaperId) {
+          await postJson(apiFetch, "/api/theme/wallpaper", {
+            activeWallpaperId: state.activeWallpaperId,
+          }).catch(() => {});
+        }
         const res = await postJson(apiFetch, "/api/theme/backdrop/action", {
           action: state.backdropEnabled ? "start" : "stop",
           backdropEnabled: state.backdropEnabled,

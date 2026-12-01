@@ -50,6 +50,166 @@ const RE_NOISE_ARTIFACT_PATH =
   /\/(?:\.user_uploaded|browser_evidence|scratch)\/|(?:^|\/)(?:media_\d+|final_step_\d+|step_\d+)\.(?:png|jpe?g|webp|gif)$/i;
 const RE_TRIVIAL_TOOL_RESULT =
   /^(?:OK|Created file\.|File written successfully\.|Made \d+ replacements? in [^\n]+|Updated [^\n]+)$/i;
+const RE_CONSTRAINT_CLAUSE =
+  /(?:不要|别|必须|禁止|严禁|不能|只改|保留|绝不|不改|不要碰|默认|勿|不可|切忌|务必|\bmust\b|\bnever\b|\bdon'?t\b|\bdo not\b)/i;
+const RE_CHECK_COMMAND =
+  /\b(?:npm\s+test|npm\s+run\s+(?:test|build|lint|check)|node\s+--test|pytest|vitest|jest|cargo\s+test|go\s+test|tsc\b)\b/i;
+
+function parseKeywordList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean).slice(0, 12);
+  }
+  return String(raw || '')
+    .split(/[,，;\n]+/)
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
+/**
+ * Extract verbatim high-signal anchors (active modified files, explicit user constraints,
+ * and latest verification status) directly from raw transcript steps — zero LLM rewriting,
+ * preventing compaction hallucinations on file paths & user rules.
+ */
+export function extractPinnedInvariants(activeSteps = [], recentSteps = [], { preserveKeywords = [] } = {}) {
+  const scanForFiles = Array.isArray(recentSteps) && recentSteps.length > 0 ? recentSteps : activeSteps.slice(-140);
+  const fileEdits = new Map();
+  let latestCheck = null;
+
+  const recordEditedFile = (rawPath) => {
+    const p = String(rawPath || '').trim();
+    if (!p || isScratchFilePath(p)) return;
+    const norm = p.replace(/\\/g, '/');
+    fileEdits.set(norm, (fileEdits.get(norm) || 0) + 1);
+  };
+
+  let pendingCmd = null;
+  for (const step of scanForFiles) {
+    if (step?.type === 'PLANNER_RESPONSE' && Array.isArray(step.tool_calls)) {
+      for (const tc of step.tool_calls) {
+        const name = String(tc?.name || '');
+        let rawArgs = tc?.args ?? tc?.arguments ?? {};
+        if (typeof rawArgs === 'string') {
+          try { rawArgs = JSON.parse(rawArgs); } catch { rawArgs = {}; }
+        }
+        const args = {};
+        if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+          for (const [k, v] of Object.entries(rawArgs)) args[k] = decodeArgVal(v);
+        }
+        if (name === 'edit_file' || name === 'write_file') {
+          recordEditedFile(args.Path || args.AbsolutePath || args.path);
+        } else if (name === 'boost_apply_edits' && Array.isArray(args.edits)) {
+          for (const ed of args.edits) recordEditedFile(ed?.path);
+        } else if (name === 'run_command') {
+          const cmd = String(args.CommandLine || '').trim();
+          if (RE_CHECK_COMMAND.test(cmd)) pendingCmd = cmd.slice(0, 80);
+        } else if (name === 'boost_run_checks') {
+          pendingCmd = 'boost_run_checks';
+        }
+      }
+    } else if (step?.type === 'GENERIC' && pendingCmd) {
+      const cleaned = stripGenericBoilerplate(step.content);
+      const exitMatch = cleaned.match(/Command exited with code (\d+)/i);
+      const passMatch = cleaned.match(/pass\s+(\d+)[\s\S]{0,60}?fail\s+(\d+)/i);
+      const summary = passMatch
+        ? `pass=${passMatch[1]}, fail=${passMatch[2]}`
+        : exitMatch
+          ? `exit=${exitMatch[1]}`
+          : /fail|error/i.test(cleaned)
+            ? '有失败/报错'
+            : '完成';
+      latestCheck = `${pendingCmd} -> ${summary}`;
+      pendingCmd = null;
+    }
+  }
+
+  // Extract verbatim user constraint clauses from recent user messages
+  const constraints = [];
+  const seenConstraint = new Set();
+  const userScan = activeSteps.filter((s) => s?.type === 'USER_INPUT').slice(-24);
+  for (let i = userScan.length - 1; i >= 0 && constraints.length < 6; i -= 1) {
+    const txt = cleanUserText(userScan[i].content);
+    if (!txt || isCompactCommand(txt) || txt.length < 6) continue;
+    const clauses = txt
+      .split(/[。！？\n；;]+/)
+      .map((c) => c.trim())
+      .filter((c) => c.length >= 6 && c.length <= 120);
+    for (const clause of clauses) {
+      if (!RE_CONSTRAINT_CLAUSE.test(clause)) continue;
+      const key = clause.toLowerCase();
+      if (seenConstraint.has(key)) continue;
+      seenConstraint.add(key);
+      constraints.push(clause);
+      if (constraints.length >= 6) break;
+    }
+  }
+  constraints.reverse();
+
+  // Prioritize files matching preserveKeywords, then most-edited/recent
+  const files = [...fileEdits.entries()]
+    .sort((a, b) => {
+      const aHit = preserveKeywords.some((kw) => a[0].toLowerCase().includes(kw)) ? 1 : 0;
+      const bHit = preserveKeywords.some((kw) => b[0].toLowerCase().includes(kw)) ? 1 : 0;
+      if (aHit !== bHit) return bHit - aHit;
+      return b[1] - a[1];
+    })
+    .slice(0, 10)
+    .map(([fp, cnt]) => (cnt > 1 ? `\`${fp}\` (×${cnt})` : `\`${fp}\``));
+
+  const lines = [];
+  if (files.length > 0) lines.push(`- **活跃修改文件**: ${files.join(', ')}`);
+  if (constraints.length > 0) {
+    lines.push(`- **用户硬性约束（原话保活）**:\n${constraints.map((c) => `  - ${c}`).join('\n')}`);
+  }
+  if (latestCheck) lines.push(`- **最近验证结果**: \`${latestCheck}\``);
+
+  return {
+    activeFiles: files,
+    constraints,
+    latestCheck,
+    text: lines.join('\n'),
+  };
+}
+
+function foldDroppedModuleSteps(steps, { dropKeywords = [], preserveKeywords = [] } = {}) {
+  if (!Array.isArray(steps) || steps.length === 0 || dropKeywords.length === 0) {
+    return { keptSteps: steps, foldedNotes: [] };
+  }
+  const turns = [];
+  let cur = [];
+  for (const s of steps) {
+    if (s?.type === 'USER_INPUT' && cur.length > 0) {
+      turns.push(cur);
+      cur = [s];
+    } else {
+      cur.push(s);
+    }
+  }
+  if (cur.length > 0) turns.push(cur);
+
+  const keptSteps = [];
+  const foldedNotes = [];
+  for (let idx = 0; idx < turns.length; idx += 1) {
+    const seg = turns[idx];
+    const isLatestTurn = idx === turns.length - 1;
+    const uStep = seg.find((s) => s?.type === 'USER_INPUT');
+    const uText = uStep ? cleanUserText(uStep.content) : '';
+    const replyStep = [...seg].reverse().find((s) => s?.type === 'PLANNER_RESPONSE' && String(s.content || '').trim());
+    const rText = replyStep ? cleanAssistantText(replyStep.content) : '';
+    const hay = `${uText}\n${rText}`.toLowerCase();
+
+    const matchesDrop = dropKeywords.some((kw) => hay.includes(kw));
+    const matchesPreserve = preserveKeywords.some((kw) => hay.includes(kw));
+    if (!isLatestTurn && matchesDrop && !matchesPreserve && uText) {
+      const uShort = uText.replace(/\s+/g, ' ').slice(0, 64);
+      const rShort = rText.replace(/\s+/g, ' ').slice(0, 84);
+      foldedNotes.push(`- ${uShort}${rShort ? ` → ${rShort}` : ''}`);
+    } else {
+      keptSteps.push(...seg);
+    }
+  }
+  return { keptSteps, foldedNotes };
+}
 
 function resolveAppDataDir(explicitDir) {
   if (explicitDir && String(explicitDir).trim()) {
@@ -907,9 +1067,13 @@ export async function buildSessionDigest({
   maxChars = DEFAULT_MAX_CHARS,
   preTurns = 0,
   full = false,
+  preserve = '',
+  dropTopics = '',
   excludeActiveTurn = true,
   currentConvId = '',
 } = {}) {
+  const preserveKeywords = parseKeywordList(preserve);
+  const dropKeywords = parseKeywordList(dropTopics);
   const baseDir = resolveAppDataDir(appDataDir);
   const resolved = await resolveSessionTarget({ appDataDir: baseDir, summariesDbPath, target });
   if (!resolved.ok) return resolved;
@@ -964,6 +1128,11 @@ export async function buildSessionDigest({
     const cp = parseCheckpoint(cpStep);
     artifacts = cp.artifacts;
 
+    const invariants = extractPinnedInvariants(active, postSlice.length > 0 ? postSlice : preSlice, {
+      preserveKeywords,
+    });
+    const postFiltered = foldDroppedModuleSteps(postSlice, { dropKeywords, preserveKeywords });
+
     const outlineCap = Math.min(HISTORY_OUTLINE_MAX_CHARS, Math.max(800, Math.floor(capChars * 0.22)));
     const historyOutline = buildHistoryOutline(preAllSteps, {
       recentUserRequests: cp.userRequests,
@@ -975,13 +1144,18 @@ export async function buildSessionDigest({
     const preRes = preSlice.length > 0
       ? (includeTools ? renderStepsWithTools(preSlice, { maxToolChars: safeToolCap }) : renderStepsQaOnly(preSlice))
       : { blocks: [], userTurns: 0 };
-    const postRes = postSlice.length > 0
-      ? (includeTools ? renderStepsWithTools(postSlice, { maxToolChars: safeToolCap }) : renderStepsQaOnly(postSlice))
+    const postRes = postFiltered.keptSteps.length > 0
+      ? (includeTools ? renderStepsWithTools(postFiltered.keptSteps, { maxToolChars: safeToolCap }) : renderStepsQaOnly(postFiltered.keptSteps))
       : { blocks: [], userTurns: 0 };
     userTurns = preRes.userTurns + postRes.userTurns;
 
     const modeNote = `compacted (${cpIndices.length} checkpoints${cp.generatedAt ? `, last @ ${cp.generatedAt}` : ''}) | post: ${postRes.userTurns} turns, ${postStepsCount} steps${includeTools ? '' : ' | qa-only'}`;
     const headerSec = `# 会话接力摘要：${resolved.title} (\`${cid}\`)\nMode: ${modeNote}`;
+    const pinnedSec = invariants.text ? `## 核心保活锚点（原样保留 · 防幻觉）\n${invariants.text}` : '';
+    const foldedModSec =
+      postFiltered.foldedNotes.length > 0
+        ? `## 已收尾/折叠模块（仅留结论）\n${postFiltered.foldedNotes.join('\n')}`
+        : '';
     const outlineSec = historyOutline.text ? `## 全史需求脉络（压缩前）\n${historyOutline.text}` : '';
     const recentReqSec = cp.userRequests ? `## 近期用户诉求（压缩前）\n${cp.userRequests}` : '';
     let summaryText = cp.summary || '';
@@ -998,11 +1172,11 @@ export async function buildSessionDigest({
 
     // If post-compaction dialogue still overflows total cap, gracefully fall back to QA-only for postSlice
     // so full-history outline + latest CHECKPOINT + final post Q&A stay intact without crude truncation.
-    const fixedLen = [headerSec, outlineSec, recentReqSec, summarySec, artSec, preSec]
+    const fixedLen = [headerSec, pinnedSec, foldedModSec, outlineSec, recentReqSec, summarySec, artSec, preSec]
       .filter(Boolean)
       .join('\n\n').length;
     if (includeTools && postSec && fixedLen + postSec.length + 2 > capChars) {
-      const qaFallback = renderStepsQaOnly(postSlice);
+      const qaFallback = renderStepsQaOnly(postFiltered.keptSteps);
       if (qaFallback.blocks.length > 0) {
         postSec = `## 压缩后增量对话（精简问答）\n\n${qaFallback.blocks.join('\n\n')}`;
       }
@@ -1012,17 +1186,25 @@ export async function buildSessionDigest({
       postSec = truncateHeadTail(postSec, remainingForPost, 'chars (post budget)');
     }
 
-    for (const sec of [headerSec, outlineSec, recentReqSec, summarySec, artSec, preSec, postSec]) {
+    for (const sec of [headerSec, pinnedSec, foldedModSec, outlineSec, recentReqSec, summarySec, artSec, preSec, postSec]) {
       if (sec) sections.push(sec);
     }
   } else {
     const nonCp = active.filter((s) => s?.type !== 'CHECKPOINT');
     await hydrateFromFull(nonCp, fullPath, { hydrateTools });
-    const res = includeTools ? renderStepsWithTools(nonCp, { maxToolChars: safeToolCap }) : renderStepsQaOnly(nonCp);
+    const invariants = extractPinnedInvariants(nonCp, nonCp.slice(-140), { preserveKeywords });
+    const filtered = foldDroppedModuleSteps(nonCp, { dropKeywords, preserveKeywords });
+    const res = includeTools ? renderStepsWithTools(filtered.keptSteps, { maxToolChars: safeToolCap }) : renderStepsQaOnly(filtered.keptSteps);
     userTurns = res.userTurns;
     sections.push(
       `# 会话接力摘要：${resolved.title} (\`${cid}\`)\nMode: full (${userTurns} turns, ${nonCp.length} steps${includeTools ? '' : ' | qa-only'})`,
     );
+    if (invariants.text) {
+      sections.push(`## 核心保活锚点（原样保留 · 防幻觉）\n${invariants.text}`);
+    }
+    if (filtered.foldedNotes.length > 0) {
+      sections.push(`## 已收尾/折叠模块（仅留结论）\n${filtered.foldedNotes.join('\n')}`);
+    }
     sections.push(res.blocks.length > 0 ? `## 对话记录\n\n${res.blocks.join('\n\n')}` : '_(无有效对话轮次)_');
   }
 
@@ -1246,6 +1428,8 @@ export async function runReadSessionTool(args = {}, { paths } = {}) {
     maxChars: args.maxChars,
     preTurns: args.preTurns,
     full: Boolean(args.full),
+    preserve: args.preserve,
+    dropTopics: args.dropTopics,
     currentConvId: process.env.ANTIGRAVITY_CONVERSATION_ID || '',
   });
 }

@@ -348,7 +348,8 @@ test('SidecarServer E2E: X-Sidecar-Token auth, Follow Latest anti-hijack, legacy
   assert.equal(prefsRes.quotaQueryEnabled, true);
   assert.equal(prefsRes.liteMode, false);
   assert.equal(prefsRes.quotaCompliance?.directCloudCodeBlocked, true);
-  assert.equal(prefsRes.themeState.activeWallpaperId, 'wp-1');
+  assert.equal(prefsRes.themeState.activeWallpaperId, null);
+  assert.equal(prefsRes.themeState.backdropEnabled, false);
   assert.equal(prefsRes.themeState.opacity, 100);
   assert.equal(prefsRes.themeState.blur, 0);
   assert.equal(prefsRes.themeState.dim, 0);
@@ -514,11 +515,15 @@ test('SidecarServer E2E: X-Sidecar-Token auth, Follow Latest anti-hijack, legacy
   }
   await jsonPost('/api/theme/backdrop/action', { action: 'sync', hostThemeMode: 'backdrop' });
 
-  // Scheme 3 (Persistent Pure-CSS Injection, default) switches cleanly and stages live wallpaper CSS
+  // Scheme 3 (Persistent Pure-CSS Injection) switches cleanly and stages live wallpaper CSS once wallpaper is enabled
+  await jsonPost('/api/theme/save', {
+    themeState: { backdropEnabled: true, activeWallpaperId: 'wp-1' },
+  });
   const injectModeRes = await (
     await jsonPost('/api/theme/backdrop/action', {
       action: 'inject_sync',
       hostThemeMode: 'inject',
+      backdropEnabled: true,
     })
   ).json();
   assert.equal(injectModeRes.ok, true);

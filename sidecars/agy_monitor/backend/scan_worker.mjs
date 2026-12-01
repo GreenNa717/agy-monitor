@@ -281,6 +281,48 @@ export function parseStepMetadataGenLink(rawBuf) {
 }
 
 /**
+ * Extracts exact upstream thinking vs visible output token split from Antigravity
+ * `steps.metadata` protobuf field #9 (`usage`):
+ * - field #3: total output_tokens (= f9 + f10)
+ * - field #9: thinking_tokens (reasoning/thought tokens)
+ * - field #10: visible_output_tokens (text + tool call tokens)
+ */
+export function parseStepMetadataUsage(rawBuf) {
+  if (!rawBuf) return null;
+  const buf = Buffer.isBuffer(rawBuf)
+    ? rawBuf
+    : rawBuf instanceof Uint8Array
+      ? Buffer.from(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength)
+      : null;
+  if (!buf || buf.length === 0) return null;
+
+  let outputTokens = null;
+  let thinkingTokens = null;
+  let visibleOutputTokens = null;
+  try {
+    iterProtoFields(buf, (f, w, v) => {
+      if (f !== 9 || w !== 2) return;
+      iterProtoFields(v, (uf, uw, uv) => {
+        if (uw !== 0) return;
+        const n = Number(uv);
+        if (!Number.isSafeInteger(n) || n < 0 || n > 10_000_000) return;
+        if (uf === 3 && outputTokens === null) outputTokens = n;
+        else if (uf === 9 && thinkingTokens === null) thinkingTokens = n;
+        else if (uf === 10 && visibleOutputTokens === null) visibleOutputTokens = n;
+      });
+    });
+  } catch {
+    return null;
+  }
+  if (thinkingTokens === null && visibleOutputTokens === null) return null;
+  return {
+    outputTokens,
+    thinkingTokens,
+    visibleOutputTokens,
+  };
+}
+
+/**
  * Parses Antigravity `gen_metadata.data` (`GeneratorMetadata`) protobuf:
  * - field #2: linked `steps.idx` (single varint or packed varints)
  * - field #1 (`chatModel`):
@@ -480,10 +522,12 @@ export function readConvDbStepTelemetry(convDbPath, stepIndices) {
         if (!Number.isInteger(idx)) continue;
         const timing = parseStepMetadataTiming(row.metadata);
         const link = parseStepMetadataGenLink(row.metadata);
+        const usage = parseStepMetadataUsage(row.metadata);
         stepLinks.set(idx, link);
         if (link.genIdx !== null) wantedGenIds.add(link.genIdx);
         result.set(idx, {
           timing,
+          thinkingTokens: usage?.thinkingTokens ?? null,
           upstreamModel: null,
           requestedModelLabel: null,
         });
@@ -647,6 +691,7 @@ export function ensureCacheSchema(db) {
       status TEXT,
       error_text TEXT,
       ttft_ms INTEGER,
+      thinking_tokens INTEGER,
       upstream_model TEXT,
       requested_model_label TEXT,
       PRIMARY KEY (conv_id, step_index)
@@ -695,6 +740,9 @@ export function ensureCacheSchema(db) {
   }
   if (!existingCols.has('ttft_ms')) {
     db.exec(`ALTER TABLE step_ledger ADD COLUMN ttft_ms INTEGER`);
+  }
+  if (!existingCols.has('thinking_tokens')) {
+    db.exec(`ALTER TABLE step_ledger ADD COLUMN thinking_tokens INTEGER`);
   }
   if (!existingCols.has('upstream_model')) {
     db.exec(`ALTER TABLE step_ledger ADD COLUMN upstream_model TEXT`);
@@ -942,7 +990,7 @@ function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefres
     .prepare(
       `SELECT step_index, step_type, created_at_ms, model, upstream_model, requested_model_label,
               input_tokens, cache_read_tokens, output_tokens, tool_calls_count, content_chars,
-              duration_ms, ttft_ms
+              duration_ms, ttft_ms, thinking_tokens
        FROM step_ledger
        WHERE conv_id = ?
        ORDER BY step_index ASC`
@@ -972,7 +1020,8 @@ function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefres
         hasStaleFamilyMismatch ||
         r.ttft_ms == null ||
         r.duration_ms == null ||
-        r.upstream_model == null
+        r.upstream_model == null ||
+        (r.thinking_tokens == null && r.output_tokens > 0)
       ) {
         missingConvDbIndices.push(r.step_index);
       }
@@ -1015,6 +1064,7 @@ function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefres
     `UPDATE step_ledger
      SET ttft_ms = COALESCE(?, ttft_ms),
          duration_ms = COALESCE(?, duration_ms),
+         thinking_tokens = COALESCE(?, thinking_tokens),
          upstream_model = COALESCE(?, upstream_model),
          requested_model_label = COALESCE(?, requested_model_label)
      WHERE conv_id = ? AND step_index = ?`
@@ -1071,16 +1121,22 @@ function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefres
 
       const dbStepInfo = convDbStepTelemetry ? convDbStepTelemetry.get(row.step_index) : null;
       const dbTiming = dbStepInfo?.timing ?? null;
+      const dbThinkingTokens =
+        typeof dbStepInfo?.thinkingTokens === 'number' && Number.isFinite(dbStepInfo.thinkingTokens)
+          ? dbStepInfo.thinkingTokens
+          : null;
       const dbUpstreamModel = dbStepInfo?.upstreamModel ?? null;
       const dbRequestedLabel = dbStepInfo?.requestedModelLabel ?? null;
       if (
         (dbTiming && (dbTiming.ttftMs != null || dbTiming.durationMs != null)) ||
+        dbThinkingTokens != null ||
         dbUpstreamModel != null ||
         dbRequestedLabel != null
       ) {
         updateConvDbStepStmt.run(
           dbTiming?.ttftMs ?? null,
           dbTiming?.durationMs ?? null,
+          dbThinkingTokens,
           dbUpstreamModel,
           dbRequestedLabel,
           convId,
@@ -1088,6 +1144,7 @@ function recomputeConvMetrics(db, convId, { conversationsDir = null, forceRefres
         );
         if (dbTiming?.ttftMs != null) row.ttft_ms = dbTiming.ttftMs;
         if (dbTiming?.durationMs != null) row.duration_ms = dbTiming.durationMs;
+        if (dbThinkingTokens != null) row.thinking_tokens = dbThinkingTokens;
         if (dbUpstreamModel != null) row.upstream_model = dbUpstreamModel;
         if (dbRequestedLabel != null) row.requested_model_label = dbRequestedLabel;
       }

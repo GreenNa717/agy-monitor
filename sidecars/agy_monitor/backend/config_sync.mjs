@@ -250,10 +250,22 @@ export async function syncBoostRules(paths, boost) {
       reason: inspection.reason,
     };
   }
+  const normalizedExisting = existing.replace(/\r\n?/g, '\n');
+  if (normalizedExisting === inspection.sanitized && existing.length > 0) {
+    return {
+      ok: true,
+      blocked: false,
+      unchanged: true,
+      rulesFile: paths.rulesFile,
+      bytes: inspection.bytes,
+      tokens: estimateTokens(inspection.sanitized),
+    };
+  }
   await atomicWriteText(paths.rulesFile, inspection.sanitized);
   return {
     ok: true,
     blocked: false,
+    unchanged: false,
     rulesFile: paths.rulesFile,
     bytes: inspection.bytes,
     tokens: estimateTokens(inspection.sanitized),

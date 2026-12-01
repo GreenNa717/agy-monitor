@@ -739,12 +739,14 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
     const hasStatus = cols.has('status');
     const hasErrorText = cols.has('error_text');
     const hasTtft = cols.has('ttft_ms');
+    const hasThinkingTokens = cols.has('thinking_tokens');
     const hasUpstreamModel = cols.has('upstream_model');
     const hasRequestedLabel = cols.has('requested_model_label');
 
     const statusSelect = hasStatus ? 'status' : 'NULL AS status';
     const errorSelect = hasErrorText ? 'error_text' : 'NULL AS error_text';
     const ttftSelect = hasTtft ? 'ttft_ms' : 'NULL AS ttft_ms';
+    const thinkingSelect = hasThinkingTokens ? 'thinking_tokens' : 'NULL AS thinking_tokens';
     const upstreamSelect = hasUpstreamModel ? 'upstream_model' : 'NULL AS upstream_model';
     const requestedLabelSelect = hasRequestedLabel
       ? 'requested_model_label'
@@ -865,7 +867,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         `SELECT conv_id, step_index, step_type, created_at_ms, model,
                 ${upstreamSelect}, ${requestedLabelSelect},
                 input_tokens, cache_read_tokens, output_tokens, tool_calls_count,
-                duration_ms, ${statusSelect}, ${errorSelect}, ${ttftSelect}
+                duration_ms, ${statusSelect}, ${errorSelect}, ${ttftSelect}, ${thinkingSelect}
          FROM step_ledger
          WHERE ${whereSql}
          ORDER BY created_at_ms DESC, step_index DESC
@@ -887,6 +889,12 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       const cRead = Math.max(0, Number(r.cache_read_tokens || 0));
       const totalIn = uIn + cRead;
       const out = Math.max(0, Number(r.output_tokens || 0));
+      const rawThink = r.thinking_tokens !== null && r.thinking_tokens !== undefined ? Number(r.thinking_tokens) : NaN;
+      const thinkingTokens =
+        Number.isFinite(rawThink) && rawThink >= 0 ? Math.min(out, Math.trunc(rawThink)) : null;
+      const visibleOutput = thinkingTokens !== null ? Math.max(0, out - thinkingTokens) : null;
+      const thinkingPct =
+        thinkingTokens !== null && out > 0 ? Math.round((thinkingTokens / out) * 100) : null;
       const cacheHitPct = totalIn > 0 ? Math.round((cRead / totalIn) * 100) : null;
 
       const rawDur = Number(r.duration_ms);
@@ -927,7 +935,11 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         cacheRead: cRead,
         totalInput: totalIn,
         output: out,
+        thinkingTokens,
+        visibleOutput,
+        thinkingPct,
         cacheHitPct,
+        cacheDropReason: null,
         estimatedCostUsd: costUsd,
         ttftMs,
         durationMs,
@@ -938,6 +950,32 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         toolCallsCount: Number(r.tool_calls_count || 0),
       };
     });
+
+    // Annotate sharp cache drops relative to the immediately preceding same-conversation turn on this page
+    for (let i = 0; i < items.length; i += 1) {
+      const cur = items[i];
+      if (cur.cacheHitPct === null || cur.totalInput < 20_000 || cur.uncachedInput < 15_000) continue;
+      let prev = null;
+      for (let j = i + 1; j < items.length; j += 1) {
+        if (items[j].convId === cur.convId && items[j].totalInput >= 20_000 && items[j].cacheHitPct !== null) {
+          prev = items[j];
+          break;
+        }
+      }
+      if (!prev) continue;
+      const sharpDrop =
+        (prev.cacheHitPct >= 50 && cur.cacheHitPct <= 25) ||
+        prev.cacheHitPct - cur.cacheHitPct >= 50;
+      if (!sharpDrop) continue;
+      const gapMs = Math.max(0, cur.createdAtMs - prev.createdAtMs);
+      if ((prev.upstreamModel || prev.model) !== (cur.upstreamModel || cur.model)) {
+        cur.cacheDropReason = 'model_switch';
+      } else if (gapMs > 5 * 60_000) {
+        cur.cacheDropReason = 'idle_ttl';
+      } else {
+        cur.cacheDropReason = 'prefix_break';
+      }
+    }
 
     return {
       ok: true,
@@ -982,6 +1020,50 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       models: [],
       items: [],
     };
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
+/**
+ * Detect whether there is a recently active heavy conversation (>=80K context, active within 3m)
+ * whose implicit KV prefix cache would be invalidated by a hot rules/MCP mutation.
+ */
+export function detectActiveHeavySession(
+  cacheDbPath,
+  { nowMs = Date.now(), minContextTokens = 80_000, activeWithinMs = 180_000 } = {},
+) {
+  const db = openReadOnlyCacheDb(cacheDbPath);
+  if (!db) return { active: false };
+  try {
+    const cutoffMs = Math.max(0, Number(nowMs || Date.now()) - Math.max(10_000, Number(activeWithinMs) || 180_000));
+    const minCtx = Math.max(1000, Number(minContextTokens) || 80_000);
+    const row = db
+      .prepare(
+        `SELECT conv_id, latest_context_tokens, latest_model, latest_upstream_model, last_step_at_ms
+         FROM conv_latest_metrics
+         WHERE last_step_at_ms >= ? AND latest_context_tokens >= ?
+         ORDER BY last_step_at_ms DESC
+         LIMIT 1`,
+      )
+      .get(cutoffMs, minCtx);
+    if (!row || !row.conv_id) return { active: false };
+    const lastStepAtMs = Number(row.last_step_at_ms || 0);
+    const idleSec = Math.max(0, Math.round((nowMs - lastStepAtMs) / 1000));
+    return {
+      active: true,
+      convId: String(row.conv_id),
+      contextTokens: Number(row.latest_context_tokens || 0),
+      model: String(row.latest_upstream_model || row.latest_model || ''),
+      lastStepAtMs,
+      idleSec,
+    };
+  } catch {
+    return { active: false };
   } finally {
     try {
       db.close();

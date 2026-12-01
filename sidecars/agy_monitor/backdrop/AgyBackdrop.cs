@@ -17,6 +17,7 @@ using System.Windows.Forms;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -26,11 +27,11 @@ namespace AgyBackdropCompanion
 {
     internal sealed class ThemeConfig
     {
-        public bool backdropEnabled = true;
+        public bool backdropEnabled = false;
         public bool hudEnabled = true;
         public string hostThemeMode = "inject";
         public int hostBlendPct = 25;
-        public string activeWallpaperId = "wp-1";
+        public string activeWallpaperId = "";
         public int opacity = 100;
         public int blur = 0;
         public int dim = 0;
@@ -76,6 +77,23 @@ namespace AgyBackdropCompanion
         public string upstreamModelId = "";
     }
 
+    internal sealed class HudQuotaBucket
+    {
+        public int? pct = null;
+        public long resetTimeMs = 0;
+        public bool isFull = false;
+
+        public HudQuotaBucket Clone()
+        {
+            return new HudQuotaBucket
+            {
+                pct = pct,
+                resetTimeMs = resetTimeMs,
+                isFull = isFull
+            };
+        }
+    }
+
     internal sealed class HudTelemetry
     {
         public int percent = 0;
@@ -86,7 +104,122 @@ namespace AgyBackdropCompanion
         public string upstreamModelId = "";
         public string upstreamModelStatus = "no_baseline";
         public bool cdpHudActive = false;
+        public bool quotaQueryEnabled = true;
+        public bool liteMode = false;
+        public HudQuotaBucket gemini5h = null;
+        public HudQuotaBucket geminiWeekly = null;
+        public HudQuotaBucket claude5h = null;
+        public HudQuotaBucket claudeWeekly = null;
         public List<HudSessionEntry> sessions = new List<HudSessionEntry>();
+
+        public void CopyQuotaFrom(HudTelemetry src)
+        {
+            if (src == null) return;
+            quotaQueryEnabled = src.quotaQueryEnabled;
+            liteMode = src.liteMode;
+            gemini5h = src.gemini5h != null ? src.gemini5h.Clone() : null;
+            geminiWeekly = src.geminiWeekly != null ? src.geminiWeekly.Clone() : null;
+            claude5h = src.claude5h != null ? src.claude5h.Clone() : null;
+            claudeWeekly = src.claudeWeekly != null ? src.claudeWeekly.Clone() : null;
+        }
+    }
+
+    internal static class HudQuotaHelper
+    {
+        public static System.Windows.Media.Color PickQuotaColor(int? pct)
+        {
+            if (!pct.HasValue) return System.Windows.Media.Color.FromRgb(166, 168, 184);
+            int v = pct.Value;
+            if (v <= 15) return System.Windows.Media.Color.FromRgb(239, 83, 80);
+            if (v <= 35) return System.Windows.Media.Color.FromRgb(229, 168, 75);
+            return System.Windows.Media.Color.FromRgb(61, 194, 167);
+        }
+
+        public static string FormatQuotaReset(long resetTimeMs, bool isFull, long nowMs)
+        {
+            if (isFull || resetTimeMs <= 0L) return "";
+            long diff = resetTimeMs - nowMs;
+            if (diff <= 0L) return "即将重置";
+            long mins = (long)Math.Ceiling(diff / 60000.0);
+            if (mins < 60L) return mins.ToString(CultureInfo.InvariantCulture) + "m";
+            double hours = diff / 3600000.0;
+            if (hours < 24.0)
+            {
+                long h = mins / 60L;
+                long m = mins % 60L;
+                return m > 0L
+                    ? string.Format(CultureInfo.InvariantCulture, "{0}h{1}m", h, m)
+                    : string.Format(CultureInfo.InvariantCulture, "{0}h", h);
+            }
+            double days = diff / 86400000.0;
+            string ds = days.ToString("0.0", CultureInfo.InvariantCulture);
+            if (ds.EndsWith(".0", StringComparison.Ordinal)) ds = ds.Substring(0, ds.Length - 2);
+            return ds + "d";
+        }
+
+        public static string FormatBucketDetail(HudQuotaBucket b, long nowMs)
+        {
+            if (b == null || !b.pct.HasValue) return "--";
+            int p = Math.Max(0, Math.Min(100, b.pct.Value));
+            string resetStr = FormatQuotaReset(b.resetTimeMs, b.isFull, nowMs);
+            return !string.IsNullOrEmpty(resetStr)
+                ? string.Format(CultureInfo.InvariantCulture, "{0}% · {1}", p, resetStr)
+                : string.Format(CultureInfo.InvariantCulture, "{0}%", p);
+        }
+
+        public static string FormatQuotaPairCompact(HudQuotaBucket fiveHour, HudQuotaBucket weekly)
+        {
+            string s5 = (fiveHour != null && fiveHour.pct.HasValue)
+                ? string.Format(CultureInfo.InvariantCulture, "{0}%", Math.Max(0, Math.Min(100, fiveHour.pct.Value)))
+                : "--";
+            string sw = (weekly != null && weekly.pct.HasValue)
+                ? string.Format(CultureInfo.InvariantCulture, "{0}%", Math.Max(0, Math.Min(100, weekly.pct.Value)))
+                : "--";
+            return s5 + " / " + sw;
+        }
+
+        public static void ResolveActivePair(
+            HudTelemetry data,
+            out string groupLabel,
+            out HudQuotaBucket fiveHour,
+            out HudQuotaBucket weekly)
+        {
+            groupLabel = "账号";
+            fiveHour = null;
+            weekly = null;
+            if (data == null) return;
+
+            string lowModel = (data.upstreamModelId ?? "").ToLowerInvariant();
+            bool wantClaude = lowModel.IndexOf("claude", StringComparison.Ordinal) >= 0 ||
+                              lowModel.IndexOf("gpt", StringComparison.Ordinal) >= 0 ||
+                              lowModel.IndexOf("opus", StringComparison.Ordinal) >= 0 ||
+                              lowModel.IndexOf("sonnet", StringComparison.Ordinal) >= 0;
+            bool hasGem = (data.gemini5h != null && data.gemini5h.pct.HasValue) ||
+                          (data.geminiWeekly != null && data.geminiWeekly.pct.HasValue);
+            bool hasCl = (data.claude5h != null && data.claude5h.pct.HasValue) ||
+                         (data.claudeWeekly != null && data.claudeWeekly.pct.HasValue);
+
+            if (wantClaude && hasCl)
+            {
+                groupLabel = "Claude/GPT";
+                fiveHour = data.claude5h;
+                weekly = data.claudeWeekly;
+                return;
+            }
+            if (hasGem)
+            {
+                groupLabel = "Gemini";
+                fiveHour = data.gemini5h;
+                weekly = data.geminiWeekly;
+                return;
+            }
+            if (hasCl)
+            {
+                groupLabel = "Claude/GPT";
+                fiveHour = data.claude5h;
+                weekly = data.claudeWeekly;
+            }
+        }
     }
 
     internal struct HudAnchorInfo
@@ -1837,7 +1970,7 @@ namespace AgyBackdropCompanion
 
     internal sealed class HudOverlayWindow : Window
     {
-        public const double DipWidth = 430.0;
+        public const double DipWidth = 540.0;
         public const double DipHeight = 26.0;
 
         private readonly IntPtr _ownerHwnd;
@@ -1845,7 +1978,9 @@ namespace AgyBackdropCompanion
         private readonly Border _ringPill;
         private readonly System.Windows.Shapes.Ellipse _ringTrack;
         private readonly System.Windows.Shapes.Path _ringArc;
+        private readonly Border _pctWrap;
         private readonly TextBlock _pctText;
+        private readonly Border _metaWrap;
         private readonly Border _metaPill;
         private readonly TextBlock _metaText;
         private readonly Run _speedRun;
@@ -1854,7 +1989,21 @@ namespace AgyBackdropCompanion
         private readonly Run _cacheValRun;
         private readonly Run _sep2Run;
         private readonly Run _modelRun;
+        private readonly Border _quotaPill;
+        private readonly System.Windows.Shapes.Path _q5hArc;
+        private readonly Border _q5hWrap;
+        private readonly TextBlock _q5hText;
+        private readonly System.Windows.Shapes.Path _qWkArc;
+        private readonly Border _qWkWrap;
+        private readonly TextBlock _qWkText;
         private readonly Border _emptyAnchorPill;
+
+        private readonly SolidColorBrush _ringBgBrush;
+        private readonly SolidColorBrush _ringBorderBrush;
+        private readonly SolidColorBrush _metaBgBrush;
+        private readonly SolidColorBrush _metaBorderBrush;
+        private readonly SolidColorBrush _quotaBgBrush;
+        private readonly SolidColorBrush _quotaBorderBrush;
 
         private IntPtr _hwnd = IntPtr.Zero;
         private int _lastPercent = -1;
@@ -1863,10 +2012,35 @@ namespace AgyBackdropCompanion
         private double _lastRelScaleY = 1.0;
         private double _availDip = 360.0;
         private bool _ringHovered = false;
+        private bool _quotaHovered = false;
+        private bool _quotaQueryEnabled = true;
+        private bool _liteMode = false;
+        private bool _layoutBootstrapped = false;
         private HudDisplayConfig _display = new HudDisplayConfig();
         private string _speedStr = "-- tok/s";
         private string _cacheValStr = "--";
         private string _modelStr = "--";
+        private string _q5hStr = "--";
+        private string _qWkStr = "--";
+        private string _q5hShortStr = "--";
+        private string _qWkShortStr = "--";
+        private int _lastQ5hPct = int.MinValue;
+        private int _lastQWkPct = int.MinValue;
+        private double _quotaFullDipW = 192.0;
+        private double _quotaShortDipW = 112.0;
+        private double _q5hFullDipW = 60.0;
+        private double _qWkFullDipW = 60.0;
+        private double _q5hShortDipW = 28.0;
+        private double _qWkShortDipW = 28.0;
+        private double _pctTextDipW = 26.0;
+        private double _targetPctW = -1.0;
+        private double _targetQ5hW = -1.0;
+        private double _targetQWkW = -1.0;
+        private double _targetMetaWrapW = -1.0;
+        private double _targetMetaPillW = -1.0;
+        private double _targetMetaOpacity = -1.0;
+        private int _lastQuotaDisplayMode = -1;
+        private readonly StackPanel _rowPanel;
         private int _lastMetaMask = -1;
 
         public event Action Clicked;
@@ -1928,8 +2102,16 @@ namespace AgyBackdropCompanion
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(234, 233, 239)),
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(5, 0, 0, 0),
-                Visibility = Visibility.Collapsed
+                Margin = new Thickness(5, 0, 4, 0)
+            };
+            _pctWrap = new Border
+            {
+                Width = 0.0,
+                Opacity = 0.0,
+                ClipToBounds = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                Child = _pctText
             };
 
             var ringInner = new StackPanel
@@ -1938,19 +2120,23 @@ namespace AgyBackdropCompanion
                 VerticalAlignment = VerticalAlignment.Center
             };
             ringInner.Children.Add(ringCanvas);
-            ringInner.Children.Add(_pctText);
+            ringInner.Children.Add(_pctWrap);
 
+            _ringBgBrush = new SolidColorBrush(RingIdleBgColor);
+            _ringBorderBrush = new SolidColorBrush(Colors.Transparent);
             _ringPill = new Border
             {
                 Height = 22,
+                Padding = new Thickness(3, 0, 3, 0),
                 CornerRadius = new CornerRadius(11),
                 BorderThickness = new Thickness(1),
+                Background = _ringBgBrush,
+                BorderBrush = _ringBorderBrush,
                 VerticalAlignment = VerticalAlignment.Center,
                 Cursor = System.Windows.Input.Cursors.Hand,
                 ToolTip = "点击选择底部显示项",
                 Child = ringInner
             };
-            ApplyRingHoverStyle(false);
 
             _ringPill.MouseEnter += delegate
             {
@@ -2020,19 +2206,32 @@ namespace AgyBackdropCompanion
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
 
+            _metaBgBrush = new SolidColorBrush(MetaIdleBgColor);
+            _metaBorderBrush = new SolidColorBrush(MetaIdleBorderColor);
             _metaPill = new Border
             {
                 Height = 22,
-                Margin = new Thickness(6, 0, 0, 0),
+                Margin = new Thickness(5, 0, 0, 0),
                 Padding = new Thickness(8, 0, 8, 0),
                 CornerRadius = new CornerRadius(11),
                 BorderThickness = new Thickness(1),
+                Background = _metaBgBrush,
+                BorderBrush = _metaBorderBrush,
                 VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
                 Cursor = System.Windows.Input.Cursors.Hand,
                 ToolTip = "点击选择底部显示项",
                 Child = _metaText
             };
-            ApplyMetaHoverStyle(false);
+            _metaWrap = new Border
+            {
+                Width = 0.0,
+                Opacity = 0.0,
+                ClipToBounds = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                Child = _metaPill
+            };
 
             _metaPill.MouseEnter += delegate
             {
@@ -2049,7 +2248,150 @@ namespace AgyBackdropCompanion
                 if (handler != null) handler();
             };
 
-            // Minimal fallback button when user unchecks all 4 items so the popup remains reachable
+            // Dual-ring quota pill (left: 5h remaining, right: weekly remaining; hover expands exact % & reset countdown)
+            var q5hTrack = new System.Windows.Shapes.Ellipse
+            {
+                Width = 13,
+                Height = 13,
+                Stroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(68, 255, 255, 255)),
+                StrokeThickness = 2.0,
+                Fill = System.Windows.Media.Brushes.Transparent
+            };
+            _q5hArc = new System.Windows.Shapes.Path
+            {
+                Stroke = new SolidColorBrush(System.Windows.Media.Color.FromRgb(61, 194, 167)),
+                StrokeThickness = 2.0,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Fill = System.Windows.Media.Brushes.Transparent
+            };
+            var q5hRing = new Grid
+            {
+                Width = 13,
+                Height = 13,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            q5hRing.Children.Add(q5hTrack);
+            q5hRing.Children.Add(_q5hArc);
+
+            _q5hText = new TextBlock
+            {
+                Text = "--",
+                FontFamily = uiFont,
+                FontSize = 10.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(232, 231, 239)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 1, 0)
+            };
+            _q5hWrap = new Border
+            {
+                Width = 0.0,
+                Opacity = 0.0,
+                ClipToBounds = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                Child = _q5hText
+            };
+
+            var qSep = new Border
+            {
+                Width = 1,
+                Height = 10,
+                Margin = new Thickness(5, 0, 5, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(52, 255, 255, 255))
+            };
+
+            var qWkTrack = new System.Windows.Shapes.Ellipse
+            {
+                Width = 13,
+                Height = 13,
+                Stroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(68, 255, 255, 255)),
+                StrokeThickness = 2.0,
+                Fill = System.Windows.Media.Brushes.Transparent
+            };
+            _qWkArc = new System.Windows.Shapes.Path
+            {
+                Stroke = new SolidColorBrush(System.Windows.Media.Color.FromRgb(61, 194, 167)),
+                StrokeThickness = 2.0,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Fill = System.Windows.Media.Brushes.Transparent
+            };
+            var qWkRing = new Grid
+            {
+                Width = 13,
+                Height = 13,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            qWkRing.Children.Add(qWkTrack);
+            qWkRing.Children.Add(_qWkArc);
+
+            _qWkText = new TextBlock
+            {
+                Text = "--",
+                FontFamily = uiFont,
+                FontSize = 10.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(232, 231, 239)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 1, 0)
+            };
+            _qWkWrap = new Border
+            {
+                Width = 0.0,
+                Opacity = 0.0,
+                ClipToBounds = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                Child = _qWkText
+            };
+
+            var quotaInner = new StackPanel
+            {
+                Orientation = System.Windows.Controls.Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            quotaInner.Children.Add(q5hRing);
+            quotaInner.Children.Add(_q5hWrap);
+            quotaInner.Children.Add(qSep);
+            quotaInner.Children.Add(qWkRing);
+            quotaInner.Children.Add(_qWkWrap);
+
+            _quotaBgBrush = new SolidColorBrush(MetaIdleBgColor);
+            _quotaBorderBrush = new SolidColorBrush(MetaIdleBorderColor);
+            _quotaPill = new Border
+            {
+                Height = 22,
+                Margin = new Thickness(5, 0, 0, 0),
+                Padding = new Thickness(6, 0, 6, 0),
+                CornerRadius = new CornerRadius(11),
+                BorderThickness = new Thickness(1),
+                Background = _quotaBgBrush,
+                BorderBrush = _quotaBorderBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                ToolTip = "账号剩余额度（左 5h · 右周）· 点击选择底部显示项",
+                Child = quotaInner
+            };
+
+            _quotaPill.MouseEnter += delegate
+            {
+                ApplyQuotaHoverStyle(true);
+            };
+            _quotaPill.MouseLeave += delegate
+            {
+                ApplyQuotaHoverStyle(false);
+            };
+            _quotaPill.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                Action handler = Clicked;
+                if (handler != null) handler();
+            };
+
+            // Minimal fallback button when user unchecks all items so the popup remains reachable
             var emptyGlyph = new TextBlock
             {
                 Text = "···",
@@ -2091,17 +2433,19 @@ namespace AgyBackdropCompanion
                 if (handler != null) handler();
             };
 
-            ApplyAvailableDipLayout();
-
-            var row = new StackPanel
+            _rowPanel = new StackPanel
             {
                 Orientation = System.Windows.Controls.Orientation.Horizontal,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            row.Children.Add(_ringPill);
-            row.Children.Add(_metaPill);
-            row.Children.Add(_emptyAnchorPill);
+            _rowPanel.Children.Add(_ringPill);
+            _rowPanel.Children.Add(_metaWrap);
+            _rowPanel.Children.Add(_quotaPill);
+            _rowPanel.Children.Add(_emptyAnchorPill);
+
+            ApplyAvailableDipLayout();
+            _layoutBootstrapped = true;
 
             // Outer Grid keeps Background = null so transparent left area is 100% click-through
             var root = new Grid
@@ -2113,7 +2457,7 @@ namespace AgyBackdropCompanion
                 VerticalAlignment = VerticalAlignment.Top,
                 LayoutTransform = _rootScale
             };
-            root.Children.Add(row);
+            root.Children.Add(_rowPanel);
             Content = root;
 
             SourceInitialized += delegate
@@ -2136,17 +2480,102 @@ namespace AgyBackdropCompanion
             return br;
         }
 
-        private static readonly SolidColorBrush RingHoverBg = FrozenBrush(228, 22, 24, 32);
-        private static readonly SolidColorBrush RingHoverBorder = FrozenBrush(58, 255, 255, 255);
-        private static readonly SolidColorBrush RingIdleBg = FrozenBrush(1, 20, 22, 29);
-        private static readonly SolidColorBrush MetaHoverBg = FrozenBrush(232, 28, 31, 41);
-        private static readonly SolidColorBrush MetaHoverBorder = FrozenBrush(68, 255, 255, 255);
-        private static readonly SolidColorBrush MetaIdleBg = FrozenBrush(192, 19, 21, 28);
-        private static readonly SolidColorBrush MetaIdleBorder = FrozenBrush(40, 255, 255, 255);
+        private static IEasingFunction CreateCurtainEase()
+        {
+            var ease = new PowerEase
+            {
+                Power = 3.2,
+                EasingMode = EasingMode.EaseOut
+            };
+            ease.Freeze();
+            return ease;
+        }
+
+        private static readonly IEasingFunction CurtainEase = CreateCurtainEase();
+        private static readonly System.Windows.Media.Color RingHoverBgColor = System.Windows.Media.Color.FromArgb(228, 22, 24, 32);
+        private static readonly System.Windows.Media.Color RingHoverBorderColor = System.Windows.Media.Color.FromArgb(58, 255, 255, 255);
+        private static readonly System.Windows.Media.Color RingIdleBgColor = System.Windows.Media.Color.FromArgb(1, 20, 22, 29);
+        private static readonly System.Windows.Media.Color MetaHoverBgColor = System.Windows.Media.Color.FromArgb(232, 28, 31, 41);
+        private static readonly System.Windows.Media.Color MetaHoverBorderColor = System.Windows.Media.Color.FromArgb(68, 255, 255, 255);
+        private static readonly System.Windows.Media.Color MetaIdleBgColor = System.Windows.Media.Color.FromArgb(192, 19, 21, 28);
+        private static readonly System.Windows.Media.Color MetaIdleBorderColor = System.Windows.Media.Color.FromArgb(40, 255, 255, 255);
         private static readonly SolidColorBrush EmptyHoverBg = FrozenBrush(232, 32, 36, 48);
         private static readonly SolidColorBrush EmptyHoverBorder = FrozenBrush(72, 255, 255, 255);
         private static readonly SolidColorBrush EmptyIdleBg = FrozenBrush(180, 22, 24, 32);
         private static readonly SolidColorBrush EmptyIdleBorder = FrozenBrush(44, 255, 255, 255);
+
+        private void AnimateBrushColor(SolidColorBrush brush, System.Windows.Media.Color target, int durationMs)
+        {
+            if (brush == null) return;
+            if (_liteMode || !_layoutBootstrapped || durationMs <= 0)
+            {
+                brush.BeginAnimation(SolidColorBrush.ColorProperty, null);
+                brush.Color = target;
+                return;
+            }
+            var anim = new ColorAnimation
+            {
+                To = target,
+                Duration = TimeSpan.FromMilliseconds(durationMs),
+                EasingFunction = CurtainEase
+            };
+            brush.BeginAnimation(SolidColorBrush.ColorProperty, anim);
+        }
+
+        private void AnimateWidth(FrameworkElement el, double targetWidth, int durationMs)
+        {
+            if (el == null) return;
+            double clamped = Math.Max(0.0, targetWidth);
+            if (_liteMode || !_layoutBootstrapped || durationMs <= 0)
+            {
+                el.BeginAnimation(FrameworkElement.WidthProperty, null);
+                el.Width = clamped;
+                return;
+            }
+            double cur = double.IsNaN(el.Width) ? el.ActualWidth : el.Width;
+            if (double.IsNaN(cur) || double.IsInfinity(cur)) cur = clamped;
+            if (Math.Abs(cur - clamped) < 0.5)
+            {
+                el.BeginAnimation(FrameworkElement.WidthProperty, null);
+                el.Width = clamped;
+                return;
+            }
+            var anim = new DoubleAnimation
+            {
+                From = cur,
+                To = clamped,
+                Duration = TimeSpan.FromMilliseconds(durationMs),
+                EasingFunction = CurtainEase
+            };
+            el.BeginAnimation(FrameworkElement.WidthProperty, anim);
+        }
+
+        private void AnimateOpacity(UIElement el, double targetOpacity, int durationMs)
+        {
+            if (el == null) return;
+            double clamped = Math.Max(0.0, Math.Min(1.0, targetOpacity));
+            if (_liteMode || !_layoutBootstrapped || durationMs <= 0)
+            {
+                el.BeginAnimation(UIElement.OpacityProperty, null);
+                el.Opacity = clamped;
+                return;
+            }
+            double cur = el.Opacity;
+            if (Math.Abs(cur - clamped) < 0.02)
+            {
+                el.BeginAnimation(UIElement.OpacityProperty, null);
+                el.Opacity = clamped;
+                return;
+            }
+            var anim = new DoubleAnimation
+            {
+                From = cur,
+                To = clamped,
+                Duration = TimeSpan.FromMilliseconds(durationMs),
+                EasingFunction = CurtainEase
+            };
+            el.BeginAnimation(UIElement.OpacityProperty, anim);
+        }
         private static readonly Typeface MetaTypeface = new Typeface(
             new System.Windows.Media.FontFamily("Segoe UI, Microsoft YaHei UI"),
             FontStyles.Normal,
@@ -2183,44 +2612,23 @@ namespace AgyBackdropCompanion
         private void ApplyRingHoverStyle(bool hovered)
         {
             _ringHovered = hovered;
-            bool expandPct = hovered && _availDip >= 60.0;
-            if (expandPct)
-            {
-                _ringPill.Background = RingHoverBg;
-                _ringPill.BorderBrush = RingHoverBorder;
-                _ringPill.Padding = new Thickness(6, 0, 7, 0);
-                _pctText.Visibility = Visibility.Visible;
-            }
-            else if (hovered)
-            {
-                _ringPill.Background = RingHoverBg;
-                _ringPill.BorderBrush = RingHoverBorder;
-                _ringPill.Padding = new Thickness(3, 0, 3, 0);
-                _pctText.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                // Alpha = 1 keeps hover hit-testing responsive while appearing visually bare
-                _ringPill.Background = RingIdleBg;
-                _ringPill.BorderBrush = System.Windows.Media.Brushes.Transparent;
-                _ringPill.Padding = new Thickness(3, 0, 3, 0);
-                _pctText.Visibility = Visibility.Collapsed;
-            }
+            AnimateBrushColor(_ringBgBrush, hovered ? RingHoverBgColor : RingIdleBgColor, 200);
+            AnimateBrushColor(_ringBorderBrush, hovered ? RingHoverBorderColor : Colors.Transparent, 200);
             ApplyAvailableDipLayout();
         }
 
         private void ApplyMetaHoverStyle(bool hovered)
         {
-            if (hovered)
-            {
-                _metaPill.Background = MetaHoverBg;
-                _metaPill.BorderBrush = MetaHoverBorder;
-            }
-            else
-            {
-                _metaPill.Background = MetaIdleBg;
-                _metaPill.BorderBrush = MetaIdleBorder;
-            }
+            AnimateBrushColor(_metaBgBrush, hovered ? MetaHoverBgColor : MetaIdleBgColor, 180);
+            AnimateBrushColor(_metaBorderBrush, hovered ? MetaHoverBorderColor : MetaIdleBorderColor, 180);
+        }
+
+        private void ApplyQuotaHoverStyle(bool hovered)
+        {
+            _quotaHovered = hovered;
+            AnimateBrushColor(_quotaBgBrush, hovered ? MetaHoverBgColor : MetaIdleBgColor, 200);
+            AnimateBrushColor(_quotaBorderBrush, hovered ? MetaHoverBorderColor : MetaIdleBorderColor, 200);
+            ApplyAvailableDipLayout();
         }
 
         public void UpdateDisplay(HudDisplayConfig display)
@@ -2238,7 +2646,9 @@ namespace AgyBackdropCompanion
             {
                 _lastPercent = pct;
                 _lastAccentHex = accent;
-                _pctText.Text = string.Format("{0}%", pct);
+                string pctLabel = string.Format("{0}%", pct);
+                _pctText.Text = pctLabel;
+                _pctTextDipW = Math.Ceiling(MeasureTextDipWidth(pctLabel, 11.0) + 10.0);
                 _ringPill.ToolTip = string.Format("上下文占用 {0}% · 点击选择底部显示项", pct);
 
                 System.Windows.Media.Color arcColor;
@@ -2314,6 +2724,73 @@ namespace AgyBackdropCompanion
                 _modelDipW = MeasureTextDipWidth(_modelStr, 11.0);
                 widthsChanged = true;
             }
+
+            // Update dual-ring quota pill (5h + weekly remaining)
+            _liteMode = data != null && data.liteMode;
+            bool nextQuotaEnabled = data == null || data.quotaQueryEnabled;
+            if (nextQuotaEnabled != _quotaQueryEnabled)
+            {
+                _quotaQueryEnabled = nextQuotaEnabled;
+                widthsChanged = true;
+            }
+
+            string qLabel;
+            HudQuotaBucket b5h;
+            HudQuotaBucket bWk;
+            HudQuotaHelper.ResolveActivePair(data, out qLabel, out b5h, out bWk);
+            long nowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+
+            int q5hPctVal = (b5h != null && b5h.pct.HasValue) ? Math.Max(0, Math.Min(100, b5h.pct.Value)) : -1;
+            int qWkPctVal = (bWk != null && bWk.pct.HasValue) ? Math.Max(0, Math.Min(100, bWk.pct.Value)) : -1;
+            if (q5hPctVal != _lastQ5hPct)
+            {
+                _lastQ5hPct = q5hPctVal;
+                var c5 = HudQuotaHelper.PickQuotaColor(q5hPctVal >= 0 ? (int?)q5hPctVal : null);
+                var br5 = new SolidColorBrush(c5);
+                br5.Freeze();
+                _q5hArc.Stroke = br5;
+                _q5hArc.Data = q5hPctVal > 0 ? BuildArcGeometry(q5hPctVal, 6.5, 6.5, 5.2) : Geometry.Empty;
+            }
+            if (qWkPctVal != _lastQWkPct)
+            {
+                _lastQWkPct = qWkPctVal;
+                var cw = HudQuotaHelper.PickQuotaColor(qWkPctVal >= 0 ? (int?)qWkPctVal : null);
+                var brw = new SolidColorBrush(cw);
+                brw.Freeze();
+                _qWkArc.Stroke = brw;
+                _qWkArc.Data = qWkPctVal > 0 ? BuildArcGeometry(qWkPctVal, 6.5, 6.5, 5.2) : Geometry.Empty;
+            }
+
+            string nextQ5hStr = HudQuotaHelper.FormatBucketDetail(b5h, nowMs);
+            string nextQWkStr = HudQuotaHelper.FormatBucketDetail(bWk, nowMs);
+            string nextQ5hShort = q5hPctVal >= 0 ? string.Format(CultureInfo.InvariantCulture, "{0}%", q5hPctVal) : "--";
+            string nextQWkShort = qWkPctVal >= 0 ? string.Format(CultureInfo.InvariantCulture, "{0}%", qWkPctVal) : "--";
+            if (!string.Equals(nextQ5hStr, _q5hStr, StringComparison.Ordinal) ||
+                !string.Equals(nextQWkStr, _qWkStr, StringComparison.Ordinal) ||
+                !string.Equals(nextQ5hShort, _q5hShortStr, StringComparison.Ordinal) ||
+                !string.Equals(nextQWkShort, _qWkShortStr, StringComparison.Ordinal))
+            {
+                _q5hStr = nextQ5hStr;
+                _qWkStr = nextQWkStr;
+                _q5hShortStr = nextQ5hShort;
+                _qWkShortStr = nextQWkShort;
+                _q5hFullDipW = Math.Ceiling(MeasureTextDipWidth(_q5hStr, 10.5) + 6.0);
+                _qWkFullDipW = Math.Ceiling(MeasureTextDipWidth(_qWkStr, 10.5) + 6.0);
+                _q5hShortDipW = Math.Ceiling(MeasureTextDipWidth(_q5hShortStr, 10.5) + 6.0);
+                _qWkShortDipW = Math.Ceiling(MeasureTextDipWidth(_qWkShortStr, 10.5) + 6.0);
+                // Exact chrome: 6+6 padding + 1+1 border + 13+13 rings + 11 divider + 4px safety = 55 DIP
+                _quotaFullDipW = 55.0 + _q5hFullDipW + _qWkFullDipW;
+                _quotaShortDipW = 55.0 + _q5hShortDipW + _qWkShortDipW;
+                _lastQuotaDisplayMode = -1;
+                _quotaPill.ToolTip = string.Format(
+                    "{0} 剩余额度 · 5h {1} · 周 {2} · 点击选择底部显示项",
+                    qLabel,
+                    _q5hStr,
+                    _qWkStr
+                );
+                widthsChanged = true;
+            }
+
             if (widthsChanged)
             {
                 ApplyAvailableDipLayout();
@@ -2385,43 +2862,120 @@ namespace AgyBackdropCompanion
 
         private void ApplyAvailableDipLayout()
         {
-            if (_metaPill == null || _metaText == null || _ringPill == null || _emptyAnchorPill == null) return;
+            if (_metaPill == null || _metaText == null || _metaWrap == null || _ringPill == null || _quotaPill == null || _emptyAnchorPill == null) return;
 
+            double safeAvail = Math.Max(22.0, Math.Min(DipWidth, _availDip));
+            if (_rowPanel != null)
+            {
+                _rowPanel.MaxWidth = Math.Floor(safeAvail);
+            }
+
+            const double quotaCompactDipW = 53.0; // 6+6 pad + 1+1 border + 13+13 rings + 11 divider + 2 safety
+            const int curtainMs = 340;
+            const int fadeMs = 240;
             bool wantContext = _display.showContext;
             bool wantSpeed = _display.showSpeed;
             bool wantCache = _display.showCacheHit;
             bool wantModel = _display.showModel;
-            bool anyEnabled = wantContext || wantSpeed || wantCache || wantModel;
+            bool quotaPrefEnabled = _quotaQueryEnabled && _display.showQuota;
+
+            // Reserve minimum ring width first so compact quota pill NEVER collides with left composer controls
+            double minRingReserve = wantContext ? 27.0 : 0.0; // 22 ring + 5 gap
+            bool wantQuota = quotaPrefEnabled && (safeAvail - minRingReserve) >= quotaCompactDipW;
+            bool anyEnabled = wantContext || wantSpeed || wantCache || wantModel || quotaPrefEnabled;
 
             _ringPill.Visibility = wantContext ? Visibility.Visible : Visibility.Collapsed;
-            _metaPill.Margin = wantContext ? new Thickness(5, 0, 0, 0) : new Thickness(0);
+            _quotaPill.Visibility = wantQuota ? Visibility.Visible : Visibility.Collapsed;
 
-            // Keep hover pct pill from overflowing into left controls on narrow composers
-            if (_ringHovered)
+            // 1. Smoothly slide Context Ring percentage open/shut (zero padding snap!)
+            double expandedRingTotalW = 22.0 + _pctTextDipW;
+            bool expandedRing = wantContext && _ringHovered && !_quotaHovered &&
+                safeAvail >= (expandedRingTotalW + (wantQuota ? (quotaCompactDipW + 5.0) : 2.0));
+            double nextPctW = expandedRing ? _pctTextDipW : 0.0;
+            if (Math.Abs(nextPctW - _targetPctW) >= 0.5)
             {
-                bool expandPct = _availDip >= 60.0;
-                _pctText.Visibility = expandPct ? Visibility.Visible : Visibility.Collapsed;
-                _ringPill.Padding = expandPct ? new Thickness(6, 0, 7, 0) : new Thickness(3, 0, 3, 0);
+                _targetPctW = nextPctW;
+                AnimateWidth(_pctWrap, nextPctW, expandedRing ? 260 : 220);
+                AnimateOpacity(_pctWrap, expandedRing ? 1.0 : 0.0, expandedRing ? 200 : 170);
             }
 
+            // 2. Smooth 3-tier Quota Pill curtain expansion strictly bounded by remaining DIP width:
+            //   mode 2: full ("77% · 4h25m | 94% · 6.8d")
+            //   mode 1: short ("77% | 94%") on medium/split-screen composers
+            //   mode 0: compact dual rings only (never overflows left into model selector!)
+            double ringBudget = wantContext ? (expandedRing ? expandedRingTotalW : 22.0) : 0.0;
+            double quotaAvail = safeAvail - ringBudget - (wantContext ? 5.0 : 0.0);
+            int quotaMode = 0;
+            double quotaBudget = 0.0;
+            double nextQ5hW = 0.0;
+            double nextQWkW = 0.0;
+            if (wantQuota)
+            {
+                if (_quotaHovered && quotaAvail >= _quotaFullDipW)
+                {
+                    quotaMode = 2;
+                    quotaBudget = _quotaFullDipW;
+                    nextQ5hW = _q5hFullDipW;
+                    nextQWkW = _qWkFullDipW;
+                }
+                else if (_quotaHovered && quotaAvail >= _quotaShortDipW)
+                {
+                    quotaMode = 1;
+                    quotaBudget = _quotaShortDipW;
+                    nextQ5hW = _q5hShortDipW;
+                    nextQWkW = _qWkShortDipW;
+                }
+                else
+                {
+                    quotaMode = 0;
+                    quotaBudget = quotaCompactDipW;
+                }
+            }
+
+            if (quotaMode != _lastQuotaDisplayMode)
+            {
+                _lastQuotaDisplayMode = quotaMode;
+                if (quotaMode == 2)
+                {
+                    _q5hText.Text = _q5hStr;
+                    _qWkText.Text = _qWkStr;
+                }
+                else if (quotaMode == 1)
+                {
+                    _q5hText.Text = _q5hShortStr;
+                    _qWkText.Text = _qWkShortStr;
+                }
+                // Keep previous text during mode -> 0 close animation so text slides shut gracefully
+            }
+            if (Math.Abs(nextQ5hW - _targetQ5hW) >= 0.5 || Math.Abs(nextQWkW - _targetQWkW) >= 0.5)
+            {
+                _targetQ5hW = nextQ5hW;
+                _targetQWkW = nextQWkW;
+                bool opening = quotaMode > 0;
+                AnimateWidth(_q5hWrap, nextQ5hW, curtainMs);
+                AnimateWidth(_qWkWrap, nextQWkW, curtainMs);
+                AnimateOpacity(_q5hWrap, opening ? 1.0 : 0.0, opening ? fadeMs : 200);
+                AnimateOpacity(_qWkWrap, opening ? 1.0 : 0.0, opening ? fadeMs : 200);
+            }
+
+            // 3. Synchronized coupled curtain for middle Meta Pill (slides & fades on the EXACT same 340ms curve!)
             if (!wantSpeed && !wantCache && !wantModel)
             {
-                _emptyAnchorPill.Visibility = anyEnabled ? Visibility.Collapsed : Visibility.Visible;
-                if (_metaPill.Visibility != Visibility.Collapsed)
+                _quotaPill.Margin = wantContext ? new Thickness(5, 0, 0, 0) : new Thickness(0);
+                _emptyAnchorPill.Visibility = (wantContext || wantQuota || anyEnabled) ? Visibility.Collapsed : Visibility.Visible;
+                _metaWrap.IsHitTestVisible = false;
+                if (Math.Abs(_targetMetaWrapW - 0.0) >= 0.5 || Math.Abs(_targetMetaOpacity - 0.0) >= 0.02)
                 {
-                    _metaPill.Visibility = Visibility.Collapsed;
+                    _targetMetaWrapW = 0.0;
+                    _targetMetaOpacity = 0.0;
+                    AnimateWidth(_metaWrap, 0.0, curtainMs);
+                    AnimateOpacity(_metaWrap, 0.0, 200);
                 }
                 return;
             }
 
-            // Progressive width-based compression:
-            // 1) Full enabled items (mildly trim long model ID only if >= 76 DIP remains for model)
-            // 2) Drop long model ID completely before chopping speed/cache
-            // 3) Drop cache hit if speed + cache cannot both fit cleanly
-            // 4) Collapse meta pill entirely -> keep only compact Context Ring (or '...' anchor if ring disabled)
-            bool expandedRing = wantContext && _ringHovered && _availDip >= 60.0;
-            double ringBudget = wantContext ? (expandedRing ? 58.0 : 21.0) : 0.0;
-            double metaAvail = _availDip - ringBudget - (wantContext ? 5.0 : 0.0);
+            double gapBudget = (wantContext ? 5.0 : 0.0) + (wantQuota ? 5.0 : 0.0);
+            double metaAvail = safeAvail - ringBudget - quotaBudget - gapBudget;
             const double pillChromeDip = 19.0; // 8+8 padding + 1+1 border + 1px safety
             const double sepDip = 11.0;        // " · "
             double textBudget = metaAvail - pillChromeDip;
@@ -2430,7 +2984,7 @@ namespace AgyBackdropCompanion
             bool showCache = wantCache;
             bool showModel = wantModel;
 
-            // Step 1: Drop model ID completely if the full model ID cannot fit cleanly (never clip into "gemini-4-neo")
+            // Step 1: Drop model ID completely if the full model ID cannot fit cleanly
             if (showModel)
             {
                 double baseWithoutModel =
@@ -2452,7 +3006,7 @@ namespace AgyBackdropCompanion
                 showCache = false;
             }
 
-            // Step 3: Never leave half-chopped speed ("99.6 tok/...") or cache ("缓...") — drop completely if it doesn't fit whole
+            // Step 3: Never leave half-chopped speed or cache
             if (showSpeed && !showCache && !showModel && _speedDipW > textBudget + 1.0)
             {
                 showSpeed = false;
@@ -2464,25 +3018,59 @@ namespace AgyBackdropCompanion
 
             if (!showSpeed && !showCache && !showModel)
             {
-                if (_metaPill.Visibility != Visibility.Collapsed)
+                _quotaPill.Margin = wantContext ? new Thickness(5, 0, 0, 0) : new Thickness(0);
+                _emptyAnchorPill.Visibility = (wantContext || wantQuota) ? Visibility.Collapsed : Visibility.Visible;
+                _metaWrap.IsHitTestVisible = false;
+                if (Math.Abs(_targetMetaWrapW - 0.0) >= 0.5 || Math.Abs(_targetMetaOpacity - 0.0) >= 0.02)
                 {
-                    _metaPill.Visibility = Visibility.Collapsed;
+                    _targetMetaWrapW = 0.0;
+                    _targetMetaOpacity = 0.0;
+                    AnimateWidth(_metaWrap, 0.0, curtainMs);
+                    AnimateOpacity(_metaWrap, 0.0, 200);
                 }
-                _emptyAnchorPill.Visibility = wantContext ? Visibility.Collapsed : Visibility.Visible;
                 return;
             }
 
+            double leftGap = wantContext ? 5.0 : 0.0;
+            _metaPill.Margin = new Thickness(leftGap, 0, 0, 0);
+            _quotaPill.Margin = new Thickness(5, 0, 0, 0);
             _emptyAnchorPill.Visibility = Visibility.Collapsed;
-            if (_metaPill.Visibility != Visibility.Visible)
-            {
-                _metaPill.Visibility = Visibility.Visible;
-            }
+            _metaWrap.IsHitTestVisible = true;
 
             RebuildMetaInlines(showSpeed, showCache, showModel);
+            double contentW =
+                (showSpeed ? _speedDipW : 0.0) +
+                (showCache ? _cacheDipW : 0.0) +
+                (showModel ? _modelDipW : 0.0) +
+                ((showSpeed && showCache ? 1 : 0) + ((showSpeed || showCache) && showModel ? 1 : 0)) * sepDip;
             double nextMax = Math.Max(28.0, Math.Min(390.0, Math.Floor(textBudget)));
             if (Math.Abs(_metaText.MaxWidth - nextMax) >= 1.5)
             {
                 _metaText.MaxWidth = nextMax;
+            }
+            double nextMetaPillW = Math.Ceiling(Math.Min(nextMax, contentW) + pillChromeDip);
+            double nextMetaWrapW = nextMetaPillW + leftGap;
+
+            bool wasHidden = _targetMetaWrapW <= 0.5;
+            if (Math.Abs(nextMetaPillW - _targetMetaPillW) >= 0.5)
+            {
+                _targetMetaPillW = nextMetaPillW;
+                if (wasHidden)
+                {
+                    _metaPill.BeginAnimation(FrameworkElement.WidthProperty, null);
+                    _metaPill.Width = nextMetaPillW;
+                }
+                else
+                {
+                    AnimateWidth(_metaPill, nextMetaPillW, curtainMs);
+                }
+            }
+            if (Math.Abs(nextMetaWrapW - _targetMetaWrapW) >= 0.5 || Math.Abs(_targetMetaOpacity - 1.0) >= 0.02)
+            {
+                _targetMetaWrapW = nextMetaWrapW;
+                _targetMetaOpacity = 1.0;
+                AnimateWidth(_metaWrap, nextMetaWrapW, curtainMs);
+                AnimateOpacity(_metaWrap, 1.0, fadeMs);
             }
         }
 
@@ -2494,10 +3082,12 @@ namespace AgyBackdropCompanion
 
         private static Geometry BuildArcGeometry(int pct)
         {
+            return BuildArcGeometry(pct, 7.0, 7.0, 6.0);
+        }
+
+        private static Geometry BuildArcGeometry(int pct, double cx, double cy, double r)
+        {
             if (pct <= 0) return Geometry.Empty;
-            const double cx = 7.0;
-            const double cy = 7.0;
-            const double r = 6.0;
 
             if (pct >= 100)
             {
@@ -2741,7 +3331,7 @@ namespace AgyBackdropCompanion
     internal sealed class HudConfigPopupWindow : Window
     {
         public const double CardDipWidth = 248.0;
-        public const double CardDipHeight = 204.0;
+        public const double CardDipHeight = 234.0;
         private const double ShadowPadDip = 10.0;
         private const double TotalDipWidth = CardDipWidth + ShadowPadDip * 2.0;
         private const double TotalDipHeight = CardDipHeight + ShadowPadDip * 2.0;
@@ -2761,6 +3351,8 @@ namespace AgyBackdropCompanion
         private readonly ToggleRowControls _cacheRow;
         private readonly ToggleRowControls _modelRow;
         private readonly ToggleRowControls _contextRow;
+        private readonly Border _quotaRowBorder;
+        private readonly ToggleRowControls _quotaRow;
 
         private IntPtr _hwnd = IntPtr.Zero;
         private HudDisplayConfig _display = new HudDisplayConfig();
@@ -2857,6 +3449,11 @@ namespace AgyBackdropCompanion
             Border contextBorder = CreateToggleRow("上下文占用", uiFont, monoFont, out _contextRow, delegate
             {
                 _display.showContext = !_display.showContext;
+                EmitDisplayChanged();
+            });
+            _quotaRowBorder = CreateToggleRow("账号剩余额度", uiFont, monoFont, out _quotaRow, delegate
+            {
+                _display.showQuota = !_display.showQuota;
                 EmitDisplayChanged();
             });
 
@@ -2977,6 +3574,7 @@ namespace AgyBackdropCompanion
             contentStack.Children.Add(cacheBorder);
             contentStack.Children.Add(modelBorder);
             contentStack.Children.Add(contextBorder);
+            contentStack.Children.Add(_quotaRowBorder);
             contentStack.Children.Add(guideDivider);
             contentStack.Children.Add(guideRow);
 
@@ -3208,6 +3806,7 @@ namespace AgyBackdropCompanion
             ApplySingleCheck(_cacheRow, _display.showCacheHit);
             ApplySingleCheck(_modelRow, _display.showModel);
             ApplySingleCheck(_contextRow, _display.showContext);
+            ApplySingleCheck(_quotaRow, _display.showQuota);
         }
 
         private void ApplySingleCheck(ToggleRowControls row, bool isChecked)
@@ -3293,6 +3892,14 @@ namespace AgyBackdropCompanion
             {
                 _contextRow.ValueText.Text = string.Format("{0}%", pct);
             }
+
+            bool quotaGloballyEnabled = data == null || data.quotaQueryEnabled;
+            _quotaRowBorder.Visibility = quotaGloballyEnabled ? Visibility.Visible : Visibility.Collapsed;
+            string qLabel;
+            HudQuotaBucket b5h;
+            HudQuotaBucket bWk;
+            HudQuotaHelper.ResolveActivePair(data, out qLabel, out b5h, out bWk);
+            _quotaRow.ValueText.Text = HudQuotaHelper.FormatQuotaPairCompact(b5h, bWk);
 
             ApplyCheckStyles();
         }
@@ -6898,6 +7505,43 @@ namespace AgyBackdropCompanion
             }
         }
 
+        private static HudQuotaBucket ReadQuotaBucket(Dictionary<string, object> groupDoc, string key, int? flatFallbackPct)
+        {
+            if (groupDoc != null)
+            {
+                object bucketObj;
+                if (groupDoc.TryGetValue(key, out bucketObj))
+                {
+                    var bdoc = bucketObj as Dictionary<string, object>;
+                    if (bdoc != null)
+                    {
+                        int? pct = ReadNullableInt(bdoc, "pct");
+                        long resetMs = ReadLong(bdoc, "resetTimeMs", 0L);
+                        bool isFull = ReadBool(bdoc, "isFull", false);
+                        if (pct.HasValue)
+                        {
+                            return new HudQuotaBucket
+                            {
+                                pct = ClampInt(pct.Value, 0, 100),
+                                resetTimeMs = resetMs,
+                                isFull = isFull
+                            };
+                        }
+                    }
+                }
+            }
+            if (flatFallbackPct.HasValue)
+            {
+                return new HudQuotaBucket
+                {
+                    pct = ClampInt(flatFallbackPct.Value, 0, 100),
+                    resetTimeMs = 0L,
+                    isFull = flatFallbackPct.Value >= 100
+                };
+            }
+            return null;
+        }
+
         private void ReloadHudTelemetry()
         {
             try
@@ -6912,6 +7556,22 @@ namespace AgyBackdropCompanion
                 var doc = _json.DeserializeObject(raw) as Dictionary<string, object>;
                 if (doc == null) return;
 
+                Dictionary<string, object> quotaDoc = null;
+                object rawQuotaObj;
+                if (doc.TryGetValue("quota", out rawQuotaObj))
+                {
+                    quotaDoc = rawQuotaObj as Dictionary<string, object>;
+                }
+                Dictionary<string, object> gemDoc = null;
+                Dictionary<string, object> clDoc = null;
+                if (quotaDoc != null)
+                {
+                    object gObj;
+                    if (quotaDoc.TryGetValue("gemini", out gObj)) gemDoc = gObj as Dictionary<string, object>;
+                    object cObj;
+                    if (quotaDoc.TryGetValue("gpt_claude", out cObj)) clDoc = cObj as Dictionary<string, object>;
+                }
+
                 var next = new HudTelemetry
                 {
                     percent = ClampInt(ReadInt(doc, "percent", 0), 0, 999),
@@ -6921,7 +7581,13 @@ namespace AgyBackdropCompanion
                     cacheHitPct = ReadNullableInt(doc, "cacheHitPct"),
                     upstreamModelId = ReadString(doc, "upstreamModelId", ""),
                     upstreamModelStatus = ReadString(doc, "upstreamModelStatus", "no_baseline"),
-                    cdpHudActive = ReadBool(doc, "cdpHudActive", false)
+                    cdpHudActive = ReadBool(doc, "cdpHudActive", false),
+                    quotaQueryEnabled = ReadBool(doc, "quotaQueryEnabled", true),
+                    liteMode = ReadBool(doc, "liteMode", false),
+                    gemini5h = ReadQuotaBucket(gemDoc, "fiveHour", ReadNullableInt(doc, "quotaGemini5h")),
+                    geminiWeekly = ReadQuotaBucket(gemDoc, "weekly", ReadNullableInt(doc, "quotaGeminiWeekly")),
+                    claude5h = ReadQuotaBucket(clDoc, "fiveHour", ReadNullableInt(doc, "quotaClaude5h")),
+                    claudeWeekly = ReadQuotaBucket(clDoc, "weekly", ReadNullableInt(doc, "quotaClaudeWeekly"))
                 };
                 object rawSessionsObj;
                 if (doc.TryGetValue("sessions", out rawSessionsObj) && rawSessionsObj is System.Collections.IEnumerable && !(rawSessionsObj is string))
@@ -7002,7 +7668,7 @@ namespace AgyBackdropCompanion
             if (item == null) return _hudTelemetry;
             if (item.WindowIsNewConv)
             {
-                return new HudTelemetry
+                var emptyTel = new HudTelemetry
                 {
                     percent = 0,
                     totalUsed = 0,
@@ -7013,6 +7679,8 @@ namespace AgyBackdropCompanion
                     upstreamModelStatus = "unreported",
                     cdpHudActive = _hudTelemetry != null && _hudTelemetry.cdpHudActive
                 };
+                emptyTel.CopyQuotaFrom(_hudTelemetry);
+                return emptyTel;
             }
             if (_hudTelemetry != null && _hudTelemetry.sessions != null && _hudTelemetry.sessions.Count > 0 && !string.IsNullOrEmpty(item.WindowTitle))
             {
@@ -7055,7 +7723,7 @@ namespace AgyBackdropCompanion
 
                 if (best != null)
                 {
-                    return new HudTelemetry
+                    var matchedTel = new HudTelemetry
                     {
                         percent = best.percent,
                         totalUsed = best.totalUsed,
@@ -7066,6 +7734,8 @@ namespace AgyBackdropCompanion
                         upstreamModelStatus = _hudTelemetry.upstreamModelStatus,
                         cdpHudActive = _hudTelemetry.cdpHudActive
                     };
+                    matchedTel.CopyQuotaFrom(_hudTelemetry);
+                    return matchedTel;
                 }
             }
             return _hudTelemetry;
@@ -7106,7 +7776,7 @@ namespace AgyBackdropCompanion
 
                 var next = new ThemeConfig
                 {
-                    backdropEnabled = ReadBool(doc, "backdropEnabled", true),
+                    backdropEnabled = ReadBool(doc, "backdropEnabled", false),
                     hudEnabled = ReadBool(doc, "hudEnabled", true),
                     hostThemeMode = ReadString(doc, "hostThemeMode", "inject"),
                     hostBlendPct = ClampInt(ReadInt(doc, "hostBlendPct", 18), 5, 42),

@@ -142,8 +142,8 @@ test('installPlugin seeds pinned defaults on fresh install, preserves modified u
   assert.equal(masteryCfg.source, 'self');
   assert.equal(masteryCfg.frequency, '1m');
   assert.equal(masteryCfg.thinking, 'low');
-  assert.equal(themesCfg.activeWallpaperId, 'wp-1');
-  assert.equal(themesCfg.backdropEnabled, true);
+  assert.equal(themesCfg.activeWallpaperId, null);
+  assert.equal(themesCfg.backdropEnabled, false);
   assert.equal(themesCfg.hostBlendPct, 25);
   assert.equal(themesCfg.opacity, 100);
   assert.equal(themesCfg.blur, 0);

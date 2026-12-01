@@ -24,9 +24,9 @@ export const BOOST_ITEMS = Object.freeze([
   Object.freeze({
     key: "ttftBoost",
     title: "首字优化",
-    shortDesc: "读图先压 WebP 缩尺寸，减少首字卡顿",
+    shortDesc: "图压 WebP、视频降帧压体积，减首字卡顿",
     intro:
-      "启用后为 AI 提供轻量读图工具：读本地大图前自动压成 WebP 并缩至 1280px 以内，大幅减少每轮重复上传耗时；看图结束后引导清理历史图片，显著加快 Gemini 首字速度。",
+      "启用后提供图、视频与音频本地轻量化压缩：大图转 ≤1280px WebP，大视频降 1fps 轻量 MP4，大音频转 32kbps MP3，大幅削减每轮重传耗时，显著加快 Gemini 首字速度。",
     imageAssetId: "ttft-benchmark",
     imageAlt: "首字优化实测对比：4 张 2560×1600 截图带图 3 轮平均 TTFT 从 9.76s 降至 5.65s（-42.1%）",
     imageCaption: "实测对比（同模型 4 张 2560×1600 截图）：带图平均首字 9.76s → 5.65s（-42.1%），点击可放大",
@@ -83,6 +83,14 @@ export const BOOST_ITEMS = Object.freeze([
 ]);
 
 const BOOST_ITEM_BY_KEY = new Map(BOOST_ITEMS.map((item) => [item.key, item]));
+const PREFIX_SENSITIVE_BOOST_KEYS = new Set([
+  "batchOps",
+  "ttftBoost",
+  "auditSaver",
+  "codeDiscipline",
+  "nativeFastIo",
+  "sessionHandoff",
+]);
 
 function createDefaultBoostState(fill = false) {
   const out = {};
@@ -156,12 +164,15 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     busy: false,
     hoveredKey: "",
     modalKey: "",
+    pendingBoost: null,
+    pendingConfirm: null,
   };
 
   let hoverHideTimer = null;
   let auditReqSeq = 0;
   let runtimeReqSeq = 0;
   let destroyed = false;
+  let cacheGuardBannerEl = null;
   const cleanups = [];
 
   async function postBoost(payload) {
@@ -175,6 +186,110 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       throw new Error(data?.error || `HTTP ${res.status}`);
     }
     return data;
+  }
+
+  function isPrefixSensitivePatch(payload) {
+    if (!payload || typeof payload !== "object") return false;
+    if (typeof payload.all === "boolean") return true;
+    for (const key of Object.keys(payload)) {
+      if (PREFIX_SENSITIVE_BOOST_KEYS.has(key)) return true;
+    }
+    return false;
+  }
+
+  async function fetchCacheGuardStatus() {
+    if (typeof apiFetch !== "function") return { activeHeavySession: { active: false }, pendingBoost: null };
+    try {
+      const res = await apiFetch("/api/boost/cache-guard", { method: "GET" });
+      if (!res?.ok) return { activeHeavySession: { active: false }, pendingBoost: null };
+      const data = await res.json().catch(() => null);
+      if (!data || typeof data !== "object") return { activeHeavySession: { active: false }, pendingBoost: null };
+      return {
+        activeHeavySession: data.activeHeavySession || { active: false },
+        pendingBoost: data.pendingBoost || null,
+      };
+    } catch {
+      return { activeHeavySession: { active: false }, pendingBoost: null };
+    }
+  }
+
+  function ensureCacheGuardBanner() {
+    if (cacheGuardBannerEl) return cacheGuardBannerEl;
+    if (!panelEl || typeof document === "undefined" || typeof document.createElement !== "function") return null;
+    if (typeof panelEl.prepend !== "function" && typeof panelEl.insertBefore !== "function") return null;
+    const el = document.createElement("div");
+    el.id = "boostCacheGuardBanner";
+    el.className = "boost-cache-guard-banner";
+    el.style.cssText =
+      "display:none;margin:0 0 10px;padding:10px 12px;border-radius:10px;border:1px solid rgba(229,168,75,0.45);background:rgba(229,168,75,0.10);font-size:12px;line-height:1.45;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;";
+    if (typeof panelEl.prepend === "function") panelEl.prepend(el);
+    else panelEl.insertBefore(el, panelEl.firstChild || null);
+    cacheGuardBannerEl = el;
+    return el;
+  }
+
+  function renderCacheGuardBanner() {
+    const el = state.pendingConfirm || state.pendingBoost ? ensureCacheGuardBanner() : cacheGuardBannerEl;
+    if (!el) return;
+    if (!state.pendingConfirm && !state.pendingBoost) {
+      el.style.display = "none";
+      el.textContent = "";
+      return;
+    }
+    el.style.display = "flex";
+    el.textContent = "";
+    const msgSpan = document.createElement("span");
+    const btnWrap = document.createElement("span");
+    btnWrap.style.cssText = "display:inline-flex;gap:6px;flex-wrap:wrap;";
+
+    const mkBtn = (text, primary, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.style.cssText = primary
+        ? "padding:4px 10px;border-radius:6px;border:1px solid rgba(229,168,75,0.7);background:rgba(229,168,75,0.22);color:inherit;cursor:pointer;font-size:12px;"
+        : "padding:4px 9px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:transparent;color:inherit;cursor:pointer;font-size:12px;";
+      b.addEventListener("click", onClick);
+      return b;
+    };
+
+    if (state.pendingConfirm) {
+      const ctxK = Math.round((Number(state.pendingConfirm.session?.contextTokens) || 0) / 1000);
+      msgSpan.textContent = `🛡 活跃长会话（约 ${ctxK}K tokens）：立即改规则/MCP 会击穿前缀缓存。`;
+      const pending = state.pendingConfirm;
+      btnWrap.appendChild(
+        mkBtn("暂存，空闲生效", true, () => {
+          state.pendingConfirm = null;
+          void commitBoostPatch({ ...pending.payload, defer: true }, "已暂存增强变更，待长会话空闲后自动生效");
+        })
+      );
+      btnWrap.appendChild(
+        mkBtn("立即应用", false, () => {
+          state.pendingConfirm = null;
+          void commitBoostPatch(pending.payload, pending.toastMessage);
+        })
+      );
+      btnWrap.appendChild(
+        mkBtn("取消", false, () => {
+          state.pendingConfirm = null;
+          render();
+        })
+      );
+    } else if (state.pendingBoost) {
+      msgSpan.textContent = "⏳ 增强变更已暂存，当前长会话空闲（>3m）或换窗后自动生效。";
+      btnWrap.appendChild(
+        mkBtn("立即应用", true, () => {
+          void commitBoostPatch({ flushDeferred: true }, "已立即应用暂存的增强变更");
+        })
+      );
+      btnWrap.appendChild(
+        mkBtn("取消暂存", false, () => {
+          void commitBoostPatch({ cancelDeferred: true }, "已取消暂存的增强变更");
+        })
+      );
+    }
+    el.appendChild(msgSpan);
+    el.appendChild(btnWrap);
   }
 
   function countEnabled() {
@@ -216,6 +331,7 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     if (state.modalKey && modalEl && !modalEl.hidden) {
       renderModalContent(state.modalKey);
     }
+    renderCacheGuardBanner();
   }
 
   function formatAuditChars(chars) {
@@ -563,13 +679,16 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
     if (modalEl) modalEl.hidden = true;
   }
 
-  async function applyBoostPatch(payload, toastMessage) {
+  async function commitBoostPatch(payload, toastMessage) {
     if (state.busy || destroyed) return;
     const prev = { ...state.boost };
-    if (typeof payload.all === "boolean") {
-      state.boost = createDefaultBoostState(payload.all);
-    } else {
-      state.boost = { ...state.boost, ...payload };
+    const isDeferOrControl = Boolean(payload?.defer || payload?.cancelDeferred || payload?.flushDeferred);
+    if (!isDeferOrControl) {
+      if (typeof payload.all === "boolean") {
+        state.boost = createDefaultBoostState(payload.all);
+      } else {
+        state.boost = { ...state.boost, ...payload };
+      }
     }
     state.busy = true;
     render();
@@ -580,6 +699,7 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       if (res?.boost && typeof res.boost === "object") {
         state.boost = normalizeClientBoost(res.boost);
       }
+      state.pendingBoost = res?.pendingBoost || null;
       onBoostChange?.(state.boost, res);
       if (toastMessage) onToast?.(toastMessage, "success");
       const activeItem = state.modalKey ? BOOST_ITEM_BY_KEY.get(state.modalKey) : null;
@@ -594,6 +714,26 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
       state.busy = false;
       render();
     }
+  }
+
+  async function applyBoostPatch(payload, toastMessage) {
+    if (state.busy || destroyed) return;
+    if (isPrefixSensitivePatch(payload)) {
+      const guard = await fetchCacheGuardStatus();
+      if (destroyed) return;
+      state.pendingBoost = guard.pendingBoost || null;
+      if (guard.activeHeavySession?.active && ensureCacheGuardBanner()) {
+        state.pendingConfirm = {
+          payload,
+          toastMessage,
+          session: guard.activeHeavySession,
+        };
+        render();
+        return;
+      }
+    }
+    state.pendingConfirm = null;
+    await commitBoostPatch(payload, toastMessage);
   }
 
   if (enableAllBtn) {

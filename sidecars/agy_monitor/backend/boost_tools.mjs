@@ -348,8 +348,54 @@ function tokenizeSimpleArgs(str) {
   return args;
 }
 
+const OUTLINE_SYMBOL_PATTERNS = [
+  // JS / TS / MJS / CJS
+  /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/,
+  /^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/,
+  /^\s*(?:export\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/,
+  /^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/,
+  /^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/,
+  // Python
+  /^\s*(?:async\s+)?def\s+([A-Za-z_][\w]*)\s*\(/,
+  // C# / Java / C++
+  /^\s*(?:public|private|protected|internal)\s+(?:static\s+|async\s+|virtual\s+|override\s+|sealed\s+|partial\s+|readonly\s+)*(?:class|struct|interface|enum|record|[A-Za-z_][\w<>,?.\[\]\s]*?)\s+([A-Za-z_][\w]*)\s*(?:\(|[:{]|where\b)/,
+  // Go / Rust
+  /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)\s*\(/,
+  /^\s*(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl)\s+([A-Za-z_][\w:<>,\s]*)/,
+  // Markdown headings (# - ###)
+  /^(#{1,3})\s+(.+)/,
+];
+
+export function extractCodeOutline(content, { maxSymbols = 80 } = {}) {
+  const lines = String(content ?? '').split(/\r?\n/);
+  const symbols = [];
+  const cap = Math.max(10, Math.min(200, Number(maxSymbols) || 80));
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line || line.length > 260) continue;
+    const trimmed = line.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('//') ||
+      trimmed.startsWith('*') ||
+      trimmed.startsWith('/*') ||
+      trimmed.startsWith('<!--')
+    ) {
+      continue;
+    }
+    for (const re of OUTLINE_SYMBOL_PATTERNS) {
+      if (re.test(line)) {
+        symbols.push(`L${i + 1}: ${trimmed.slice(0, 120)}`);
+        break;
+      }
+    }
+    if (symbols.length >= cap) break;
+  }
+  return { totalLines: lines.length, symbols };
+}
+
 /**
- * 1A. Batched heterogeneous search (text / regex / glob / read-only git).
+ * 1A. Batched heterogeneous search (text / regex / glob / fuzzy / read-only git / file outline).
  */
 export async function runBatchSearch({ queries = [], cwd = process.cwd(), compact = false } = {}) {
   const list = Array.isArray(queries) ? queries.slice(0, MAX_SEARCH_QUERIES) : [];
@@ -360,11 +406,16 @@ export async function runBatchSearch({ queries = [], cwd = process.cwd(), compac
   const maxBytes = compact ? COMPACT_MAX_BYTES : GENEROUS_MAX_BYTES;
   const fileCache = new Map();
 
-  const getFilesForDir = async (dir) => {
-    if (!fileCache.has(dir)) {
-      fileCache.set(dir, await walkFiles(dir));
+  const getFilesForDir = async (targetPath) => {
+    if (!fileCache.has(targetPath)) {
+      const st = await fs.stat(targetPath).catch(() => null);
+      if (st && st.isFile()) {
+        fileCache.set(targetPath, [targetPath]);
+      } else {
+        fileCache.set(targetPath, await walkFiles(targetPath));
+      }
     }
-    return fileCache.get(dir);
+    return fileCache.get(targetPath);
   };
 
   const results = await Promise.all(
@@ -372,8 +423,36 @@ export async function runBatchSearch({ queries = [], cwd = process.cwd(), compac
       const type = String(q?.type || 'text').toLowerCase();
       const pattern = String(q?.pattern || '').trim();
       const targetDir = resolveSafePath(baseCwd, q?.path || '');
-      const limit = Math.max(1, Math.min(50, Number(q?.maxResults) || 20));
+      const limit = Math.max(1, Math.min(80, Number(q?.maxResults) || (type === 'outline' ? 60 : 20)));
       const globRe = q?.glob ? globToRegex(q.glob) : null;
+
+      if (type === 'outline') {
+        const outlineTarget = q?.path ? targetDir : pattern ? resolveSafePath(baseCwd, pattern) : '';
+        if (!outlineTarget) {
+          return { index: idx, type, pattern, ok: false, error: 'outline 需要提供 path 或 pattern（目标文件路径）' };
+        }
+        const st = await fs.stat(outlineTarget).catch(() => null);
+        if (!st || !st.isFile()) {
+          return { index: idx, type, pattern: pattern || q?.path || '', ok: false, error: '目标文件不存在或非普通文件' };
+        }
+        if (st.size > MAX_FILE_READ_BYTES) {
+          return { index: idx, type, pattern: pattern || q?.path || '', ok: false, error: '文件超出 2MB 上限' };
+        }
+        const content = await fs.readFile(outlineTarget, 'utf8').catch(() => null);
+        if (content === null || content.includes('\x00')) {
+          return { index: idx, type, pattern: pattern || q?.path || '', ok: false, error: '无法以 UTF-8 文本读取目标文件' };
+        }
+        const { totalLines, symbols } = extractCodeOutline(content, { maxSymbols: limit });
+        const rel = path.relative(baseCwd, outlineTarget).replace(/\\/g, '/') || path.basename(outlineTarget);
+        return {
+          index: idx,
+          type,
+          pattern: rel,
+          ok: true,
+          count: symbols.length,
+          matches: [`[totalLines=${totalLines}, symbols=${symbols.length}]`, ...symbols],
+        };
+      }
 
       if (!pattern) {
         return { index: idx, type, ok: false, error: 'pattern 不能为空' };
@@ -716,12 +795,12 @@ export function buildBoostRulesBlock(rawBoost) {
   ];
   if (boost.batchOps) {
     lines.push(
-      '- **打包合并做**：需要执行多处检索、多文件关联修改或多项检查时，优先使用 `boost_mcp` 批量工具合并为单次调用：`boost_batch_search({ queries })`（支持 text/regex/glob/fuzzy/只读 git）、`boost_apply_edits({ edits, verify })`（原子多文件编辑并可顺带校验）、`boost_run_checks({ commands })`（并发运行检查）。',
+      '- **打包合并做**：需要执行多处检索、多文件关联修改或多项检查时，优先使用 `boost_mcp` 批量工具合并为单次调用：`boost_batch_search({ queries })`（支持 text/regex/glob/fuzzy/outline 文件大纲/只读 git，读大文件前优先用 `outline` 或检索定位行号再局部精读）、`boost_apply_edits({ edits, verify })`（原子多文件编辑并可顺带校验）、`boost_run_checks({ commands })`（并发运行检查并折叠冗余日志）。',
     );
   }
   if (boost.ttftBoost) {
     lines.push(
-      '- **首字优化**：读取本地图片或截图时，优先使用 `boost_read_image({ paths })`（自动缩至 ≤1280px 并转为轻量 WebP/JPEG），避免用 `read_file` 直接把 MB 级原图塞进上下文拖慢后续每轮首字速度；多图排查完成后若继续长对话，提醒用户可按需执行 `/compact` 清掉历史图片。',
+      '- **首字优化**：读取本地图片或截图优先使用 `boost_read_image({ paths })`（自动缩至 ≤1280px 并转为轻量 WebP/JPEG）；读取 >1.5MB 本地视频/录屏或 >512KB 音频前，先调用 `boost_compress_media({ paths })`（视频自动降帧至 1fps ≤1280px 轻量 MP4、音频转单声道 32kbps MP3），再用原生 `read_file` 读取返回的轻量路径；文本型 PDF/Office/压缩包避免整包走二进制附件；多图或视频排查完成后若继续长对话，提醒用户可按需执行 `/compact` 清掉历史媒体。',
     );
   }
   if (boost.auditSaver) {
@@ -736,7 +815,7 @@ export function buildBoostRulesBlock(rawBoost) {
   }
   if (boost.nativeFastIo) {
     lines.push(
-      '- **原生少回合提速**：尽量在同一回合并行发起互不依赖的只读查询与文件读取，避免拆成多轮往返；中等文件直接一次读够目标区间，少反复小段试探；同一文件邻近修改合并处理，结论直给重点不铺垫废话。',
+      '- **原生少回合提速**：大文件先定位精确行号再按区间精读，避免整文件盲读或频繁起 shell 搜文件；广域代码调研、文档检索或简单子任务调用 `invoke_subagent` 时显式传 `Model: "flash"`（仅复杂架构/疑难调试保留 `inherit`），探索完只将「结论 + 路径 + 行号」带回主窗；同一文件邻近修改合并处理，结论直给重点不铺垫废话。',
     );
   }
   if (boost.sessionHandoff) {
@@ -1227,6 +1306,365 @@ export async function runOptimizeAndReadImages({
     images: results,
     text,
     content: [{ type: 'text', text }, ...contentBlocks],
+  };
+}
+
+const MAX_TTFT_MEDIA_INPUT_BYTES = 512 * 1024 * 1024;
+const MAX_TTFT_MEDIA_PER_CALL = 4;
+const TTFT_MEDIA_CACHE_MAX_FILES = 24;
+const VIDEO_MEDIA_EXTS = new Set(['.mkv', '.mp4', '.webm', '.mov', '.avi', '.m4v', '.flv', '.ts', '.wmv']);
+const AUDIO_MEDIA_EXTS = new Set(['.wav', '.mp3', '.m4a', '.flac', '.ogg', '.aac', '.opus', '.wma']);
+
+export function classifyMediaFileExt(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (VIDEO_MEDIA_EXTS.has(ext)) return { kind: 'video', ext };
+  if (AUDIO_MEDIA_EXTS.has(ext)) return { kind: 'audio', ext };
+  return null;
+}
+
+async function pruneMediaOptCache(cacheDir, maxFiles = TTFT_MEDIA_CACHE_MAX_FILES) {
+  try {
+    const entries = await fs.readdir(cacheDir, { withFileTypes: true });
+    const files = [];
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      const full = path.join(cacheDir, ent.name);
+      const st = await fs.stat(full).catch(() => null);
+      if (st) files.push({ full, mtimeMs: st.mtimeMs });
+    }
+    if (files.length <= maxFiles) return;
+    files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const item of files.slice(0, files.length - maxFiles)) {
+      await fs.rm(item.full, { force: true }).catch(() => {});
+    }
+  } catch {
+    // Non-fatal cache prune
+  }
+}
+
+async function transcodeSingleMedia({
+  inputPath,
+  outputBasePath,
+  kind,
+  fps,
+  maxEdge,
+  crf,
+  keepAudio,
+  bitrateKbps,
+  startSec,
+  maxDurationSec,
+  ffmpegBin = 'ffmpeg',
+}) {
+  const verifyOut = async (outPath, engine, mime) => {
+    const st = await fs.stat(outPath).catch(() => null);
+    if (!st || !st.isFile() || st.size < 128) {
+      await fs.rm(outPath, { force: true }).catch(() => {});
+      return null;
+    }
+    return { outPath, size: st.size, engine, mime };
+  };
+
+  const preArgs = ['-y', '-loglevel', 'error'];
+  if (startSec > 0) {
+    preArgs.push('-ss', String(startSec));
+  }
+  preArgs.push('-i', inputPath);
+  if (maxDurationSec > 0) {
+    preArgs.push('-t', String(maxDurationSec));
+  }
+
+  if (kind === 'video') {
+    const mp4Out = `${outputBasePath}.mp4`;
+    const vf = `fps=${fps},scale='min(${maxEdge},iw)':'min(${maxEdge},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2`;
+    const audioArgs = keepAudio
+      ? ['-c:a', 'aac', '-ac', '1', '-ar', '16000', '-b:a', `${bitrateKbps}k`]
+      : ['-an'];
+
+    // Attempt 1: H.264 MP4 (fastest, universal Gemini/Electron compatibility)
+    const r264 = await execFilePromise(
+      ffmpegBin,
+      [
+        ...preArgs,
+        '-vf',
+        vf,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        String(crf),
+        '-pix_fmt',
+        'yuv420p',
+        ...audioArgs,
+        '-movflags',
+        '+faststart',
+        mp4Out,
+      ],
+      { timeoutMs: 90_000 },
+    );
+    if (r264.ok) {
+      const hit = await verifyOut(mp4Out, 'ffmpeg-h264', 'video/mp4');
+      if (hit) return hit;
+    }
+    const missingBin =
+      r264.err?.code === 'ENOENT' || /not recognized|ENOENT/i.test(String(r264.stderr || r264.err?.message || ''));
+    if (missingBin) {
+      return { missingFfmpeg: true };
+    }
+
+    // Attempt 2: MPEG-4 fallback if ffmpeg build omits libx264
+    const qv = Math.max(4, Math.min(28, Math.round((crf - 16) * 0.9)));
+    const rMp4 = await execFilePromise(
+      ffmpegBin,
+      [...preArgs, '-vf', vf, '-c:v', 'mpeg4', '-q:v', String(qv), ...audioArgs, '-movflags', '+faststart', mp4Out],
+      { timeoutMs: 90_000 },
+    );
+    if (rMp4.ok) {
+      const hit = await verifyOut(mp4Out, 'ffmpeg-mpeg4', 'video/mp4');
+      if (hit) return hit;
+    }
+    return { error: (r264.stderr || rMp4.stderr || 'ffmpeg 视频转码失败').trim().slice(0, 220) };
+  }
+
+  // Audio compression: mono 16kHz low-bitrate MP3 (fallback AAC M4A)
+  const mp3Out = `${outputBasePath}.mp3`;
+  const rMp3 = await execFilePromise(
+    ffmpegBin,
+    [...preArgs, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', `${bitrateKbps}k`, mp3Out],
+    { timeoutMs: 60_000 },
+  );
+  if (rMp3.ok) {
+    const hit = await verifyOut(mp3Out, 'ffmpeg-mp3', 'audio/mpeg');
+    if (hit) return hit;
+  }
+  const missingBin =
+    rMp3.err?.code === 'ENOENT' || /not recognized|ENOENT/i.test(String(rMp3.stderr || rMp3.err?.message || ''));
+  if (missingBin) {
+    return { missingFfmpeg: true };
+  }
+
+  const m4aOut = `${outputBasePath}.m4a`;
+  const rAac = await execFilePromise(
+    ffmpegBin,
+    [...preArgs, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'aac', '-b:a', `${bitrateKbps}k`, '-movflags', '+faststart', m4aOut],
+    { timeoutMs: 60_000 },
+  );
+  if (rAac.ok) {
+    const hit = await verifyOut(m4aOut, 'ffmpeg-aac', 'audio/mp4');
+    if (hit) return hit;
+  }
+  return { error: (rMp3.stderr || rAac.stderr || 'ffmpeg 音频转码失败').trim().slice(0, 220) };
+}
+
+/**
+ * Compress local video (default 1fps <=1280px lightweight MP4, matching Gemini's 1fps video sampling)
+ * and audio (mono 16kHz 32kbps MP3) into a cached local file before calling read_file, eliminating
+ * multi-MB per-turn inline upload bloat & TTFT stalls.
+ */
+export async function runOptimizeMedia({
+  paths: rawPaths,
+  path: singlePath,
+  cwd,
+  fps = 1,
+  maxEdge = 1280,
+  crf = 30,
+  keepAudio = false,
+  bitrateKbps = 32,
+  startSec = 0,
+  maxDurationSec = 0,
+  cacheDir = '',
+  ffmpegBin = 'ffmpeg',
+} = {}) {
+  const inputList = Array.isArray(rawPaths)
+    ? rawPaths
+    : typeof singlePath === 'string' && singlePath.trim()
+      ? [singlePath.trim()]
+      : [];
+  const cleanInputs = inputList
+    .map((p) => (typeof p === 'string' ? p.trim() : ''))
+    .filter(Boolean)
+    .slice(0, MAX_TTFT_MEDIA_PER_CALL);
+
+  if (cleanInputs.length === 0) {
+    return { ok: false, error: '请至少提供 1 个本地视频或音频路径（paths）', text: '请至少提供 1 个本地视频或音频路径（paths）' };
+  }
+
+  const clampedFps = Math.max(0.5, Math.min(5, Math.round((Number(fps) || 1) * 10) / 10));
+  const clampedMaxEdge = Math.max(480, Math.min(1920, Math.round(Number(maxEdge) || 1280)));
+  const clampedCrf = Math.max(22, Math.min(38, Math.round(Number(crf) || 30)));
+  const wantKeepAudio = Boolean(keepAudio);
+  const clampedBitrate = Math.max(16, Math.min(128, Math.round(Number(bitrateKbps) || 32)));
+  const clampedStart = Math.max(0, Math.round(Number(startSec) || 0));
+  const clampedMaxDur = Math.max(0, Math.min(1800, Math.round(Number(maxDurationSec) || 0)));
+
+  const effectiveCacheDir = cacheDir || path.join(os.tmpdir(), 'agy-ttft-media-cache');
+  await fs.mkdir(effectiveCacheDir, { recursive: true }).catch(() => {});
+
+  const results = [];
+  const summaryLines = [];
+  let totalOrigBytes = 0;
+  let totalOutBytes = 0;
+  let successCount = 0;
+  let missingFfmpeg = false;
+
+  for (let idx = 0; idx < cleanInputs.length; idx += 1) {
+    const absPath = resolveSafePath(cwd, cleanInputs[idx]);
+    const baseName = path.basename(absPath);
+    const st = await fs.stat(absPath).catch(() => null);
+    if (!st || !st.isFile()) {
+      results.push({ ok: false, inputPath: absPath, error: '文件不存在' });
+      summaryLines.push(`${idx + 1}. ${baseName}: 读取失败（文件不存在）`);
+      continue;
+    }
+    if (st.size <= 0 || st.size > MAX_TTFT_MEDIA_INPUT_BYTES) {
+      results.push({ ok: false, inputPath: absPath, error: '媒体体积超出 512MB 上限或为空文件' });
+      summaryLines.push(`${idx + 1}. ${baseName}: 跳过（体积超限或为空）`);
+      continue;
+    }
+
+    const mediaInfo = classifyMediaFileExt(absPath);
+    if (!mediaInfo) {
+      results.push({ ok: false, inputPath: absPath, error: '仅支持常见视频或音频文件（图片请用 boost_read_image）' });
+      summaryLines.push(`${idx + 1}. ${baseName}: 跳过（非音视频格式；图片请用 boost_read_image）`);
+      continue;
+    }
+
+    let finalPath = absPath;
+    let finalBytes = st.size;
+    let finalMime = mediaInfo.kind === 'video' ? 'video/mp4' : 'audio/mpeg';
+    let engine = 'passthrough';
+    let cached = false;
+
+    const noSlice = clampedStart === 0 && clampedMaxDur === 0;
+    const alreadySmall =
+      noSlice &&
+      ((mediaInfo.kind === 'video' && (mediaInfo.ext === '.mp4' || mediaInfo.ext === '.webm') && st.size <= 1.2 * 1024 * 1024) ||
+        (mediaInfo.kind === 'audio' &&
+          (mediaInfo.ext === '.mp3' || mediaInfo.ext === '.m4a' || mediaInfo.ext === '.ogg' || mediaInfo.ext === '.opus') &&
+          st.size <= 512 * 1024));
+
+    if (!alreadySmall) {
+      const cacheKey = crypto
+        .createHash('sha1')
+        .update(
+          `${absPath}|${st.mtimeMs}|${st.size}|${mediaInfo.kind}|${clampedFps}|${clampedMaxEdge}|${clampedCrf}|${wantKeepAudio}|${clampedBitrate}|${clampedStart}|${clampedMaxDur}`,
+        )
+        .digest('hex')
+        .slice(0, 20);
+      const outputBasePath = path.join(effectiveCacheDir, cacheKey);
+      const cachedCandidates =
+        mediaInfo.kind === 'video'
+          ? [{ p: `${outputBasePath}.mp4`, mime: 'video/mp4' }]
+          : [
+              { p: `${outputBasePath}.mp3`, mime: 'audio/mpeg' },
+              { p: `${outputBasePath}.m4a`, mime: 'audio/mp4' },
+            ];
+
+      let hitCache = null;
+      for (const cand of cachedCandidates) {
+        const cst = await fs.stat(cand.p).catch(() => null);
+        if (cst && cst.isFile() && cst.size >= 128) {
+          hitCache = { outPath: cand.p, size: cst.size, engine: 'cache', mime: cand.mime };
+          break;
+        }
+      }
+
+      const encoded =
+        hitCache ||
+        (await transcodeSingleMedia({
+          inputPath: absPath,
+          outputBasePath,
+          kind: mediaInfo.kind,
+          fps: clampedFps,
+          maxEdge: clampedMaxEdge,
+          crf: clampedCrf,
+          keepAudio: wantKeepAudio,
+          bitrateKbps: clampedBitrate,
+          startSec: clampedStart,
+          maxDurationSec: clampedMaxDur,
+          ffmpegBin,
+        }));
+
+      if (encoded?.missingFfmpeg) {
+        missingFfmpeg = true;
+        results.push({
+          ok: true,
+          kind: mediaInfo.kind,
+          inputPath: absPath,
+          optimizedPath: absPath,
+          originalBytes: st.size,
+          optimizedBytes: st.size,
+          savedPct: 0,
+          engine: 'passthrough-no-ffmpeg',
+          missingFfmpeg: true,
+        });
+        totalOrigBytes += st.size;
+        totalOutBytes += st.size;
+        successCount += 1;
+        summaryLines.push(
+          `${idx + 1}. ${baseName}: 未检测到 ffmpeg，原样透传 (${(st.size / 1048576).toFixed(2)}MB) → 请直接 read_file("${absPath}")`,
+        );
+        continue;
+      }
+
+      if (encoded?.outPath && (encoded.size < st.size || !noSlice)) {
+        finalPath = encoded.outPath;
+        finalBytes = encoded.size;
+        finalMime = encoded.mime;
+        engine = encoded.engine;
+        cached = Boolean(hitCache);
+      } else if (encoded?.error) {
+        engine = `passthrough-err(${encoded.error.slice(0, 48)})`;
+      }
+      if (!hitCache) {
+        void pruneMediaOptCache(effectiveCacheDir);
+      }
+    }
+
+    totalOrigBytes += st.size;
+    totalOutBytes += finalBytes;
+    successCount += 1;
+    const savedPct = st.size > 0 ? Math.round(((st.size - finalBytes) / st.size) * 1000) / 10 : 0;
+    const specText =
+      mediaInfo.kind === 'video'
+        ? `${clampedFps}fps · <=${clampedMaxEdge}px · ${wantKeepAudio ? `${clampedBitrate}k-audio` : 'no-audio'}`
+        : `mono 16kHz ${clampedBitrate}kbps`;
+
+    results.push({
+      ok: true,
+      kind: mediaInfo.kind,
+      inputPath: absPath,
+      optimizedPath: finalPath,
+      mimeType: finalMime,
+      originalBytes: st.size,
+      optimizedBytes: finalBytes,
+      savedPct,
+      engine,
+      cached,
+    });
+    summaryLines.push(
+      `${idx + 1}. ${baseName} [${mediaInfo.kind}]: ${(st.size / 1048576).toFixed(2)}MB -> ${(finalBytes / 1048576).toFixed(2)}MB (${savedPct >= 0 ? `-${savedPct}%` : `+${Math.abs(savedPct)}%`}) | ${specText} | ${engine}${cached ? ',cached' : ''} | 下一步调用 read_file("${finalPath}")`,
+    );
+  }
+
+  const totalSavedPct =
+    totalOrigBytes > 0 ? Math.round(((totalOrigBytes - totalOutBytes) / totalOrigBytes) * 1000) / 10 : 0;
+  const headerLine =
+    successCount > 0
+      ? `[首字优化·音视频] 已轻量化处理 ${successCount}/${cleanInputs.length} 项：${(totalOrigBytes / 1048576).toFixed(2)}MB -> ${(totalOutBytes / 1048576).toFixed(2)}MB (${totalSavedPct >= 0 ? `-${totalSavedPct}%` : `+${Math.abs(totalSavedPct)}%`})${missingFfmpeg ? '（部分缺 ffmpeg 原样透传）' : ''}`
+      : `[首字优化·音视频] 未成功处理任何有效音视频（共 ${cleanInputs.length} 项）`;
+  const text = `${headerLine}\n${summaryLines.join('\n')}`;
+
+  return {
+    ok: successCount > 0,
+    count: successCount,
+    missingFfmpeg,
+    totalOriginalBytes: totalOrigBytes,
+    totalOptimizedBytes: totalOutBytes,
+    savedPct: totalSavedPct,
+    media: results,
+    text,
+    content: [{ type: 'text', text }],
   };
 }
 
