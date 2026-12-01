@@ -212,7 +212,11 @@ export function evaluateSessionHandoffHook(
 
   const candidateDirs = resolvePluginDataDirs(pluginDataDir, resolvedAppData);
   const { prefs, activeDataDir } = readLatestUserPrefs(candidateDirs);
-  if (prefs?.boost?.sessionHandoff !== true) {
+  const handoffEnabled =
+    prefs && prefs.boost && typeof prefs.boost === 'object'
+      ? prefs.boost.sessionHandoff === true
+      : true;
+  if (!handoffEnabled) {
     return {};
   }
 

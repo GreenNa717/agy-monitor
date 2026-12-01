@@ -1256,7 +1256,7 @@
           <div class="boost-toolbar">
             <div class="boost-toolbar-left">
               <span class="boost-toolbar-title">增强</span>
-              <span class="other-status-pill is-muted" id="boostCountBadge">0/8</span>
+              <span class="other-status-pill is-on" id="boostCountBadge">5/8</span>
             </div>
             <div class="boost-toolbar-actions">
               <button class="theme-pill-btn is-primary" id="boostEnableAllBtn" type="button">全部启用</button>
@@ -1264,212 +1264,231 @@
             </div>
           </div>
 
-          <div class="boost-list" role="list">
-            <div class="boost-row" role="listitem" data-boost-row="batchOps">
-              <div class="boost-row-text">
-                <span class="boost-row-title">打包合并做</span>
-                <span class="boost-row-desc">批量搜代码、改文件并顺手跑测试</span>
+          <div class="boost-group" data-boost-group="recommended">
+            <div class="boost-group-head">
+              <span class="boost-group-title">建议开启</span>
+              <span class="boost-group-badge is-rec">默认开 · 按作用降序</span>
+            </div>
+            <div class="boost-list" role="list">
+              <div class="boost-row is-enabled" role="listitem" data-boost-row="sessionHandoff">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">跨窗接力</span>
+                  <span class="boost-row-desc">发言带会话 ID 自动拉清洗摘要，换窗不断记忆</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="sessionHandoff"
+                    aria-label="查看「跨窗接力」介绍"
+                    title="移入预览，点击查看自动接力状态与介绍"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleSessionHandoff"
+                      data-boost-toggle="sessionHandoff"
+                      checked
+                      aria-checked="true"
+                      aria-label="启用跨窗接力"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
               </div>
-              <div class="boost-row-controls">
-                <button
-                  class="boost-info-btn"
-                  type="button"
-                  data-boost-info="batchOps"
-                  aria-label="查看「打包合并做」介绍"
-                  title="移入预览，点击全屏查看"
-                >?</button>
-                <label class="other-switch">
-                  <input
-                    type="checkbox"
-                    id="boostToggleBatchOps"
-                    data-boost-toggle="batchOps"
-                    aria-checked="false"
-                    aria-label="启用打包合并做"
-                  />
-                  <span class="other-switch-slider" aria-hidden="true"></span>
-                </label>
+
+              <div class="boost-row is-enabled" role="listitem" data-boost-row="ttftBoost">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">首字优化</span>
+                  <span class="boost-row-desc">图压 WebP、视频降帧压体积，减首字卡顿</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="ttftBoost"
+                    aria-label="查看「首字优化」介绍"
+                    title="移入预览，点击全屏查看"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleTtftBoost"
+                      data-boost-toggle="ttftBoost"
+                      checked
+                      aria-checked="true"
+                      aria-label="启用首字优化"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="boost-row is-enabled" role="listitem" data-boost-row="batchOps">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">打包合并做</span>
+                  <span class="boost-row-desc">批量搜代码、看大纲、改文件并顺手跑测</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="batchOps"
+                    aria-label="查看「打包合并做」介绍"
+                    title="移入预览，点击全屏查看"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleBatchOps"
+                      data-boost-toggle="batchOps"
+                      checked
+                      aria-checked="true"
+                      aria-label="启用打包合并做"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="boost-row is-enabled" role="listitem" data-boost-row="nativeFastIo">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">原生少回合</span>
+                  <span class="boost-row-desc">先定位再精读、子代理自动降档，少走回合</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="nativeFastIo"
+                    aria-label="查看「原生少回合」介绍"
+                    title="移入预览，点击全屏查看"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleNativeFastIo"
+                      data-boost-toggle="nativeFastIo"
+                      checked
+                      aria-checked="true"
+                      aria-label="启用原生少回合"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="boost-row is-enabled" role="listitem" data-boost-row="codeDiscipline">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">工程纪律</span>
+                  <span class="boost-row-desc">先读后改、跑测交差，杜绝过度防御写废话</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="codeDiscipline"
+                    aria-label="查看「工程纪律」介绍"
+                    title="移入预览，点击全屏查看"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleCodeDiscipline"
+                      data-boost-toggle="codeDiscipline"
+                      checked
+                      aria-checked="true"
+                      aria-label="启用工程纪律"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
               </div>
             </div>
+          </div>
 
-            <div class="boost-row" role="listitem" data-boost-row="ttftBoost">
-              <div class="boost-row-text">
-                <span class="boost-row-title">首字优化</span>
-                <span class="boost-row-desc">图压 WebP、视频降帧压体积，减首字卡顿</span>
-              </div>
-              <div class="boost-row-controls">
-                <button
-                  class="boost-info-btn"
-                  type="button"
-                  data-boost-info="ttftBoost"
-                  aria-label="查看「首字优化」介绍"
-                  title="移入预览，点击全屏查看"
-                >?</button>
-                <label class="other-switch">
-                  <input
-                    type="checkbox"
-                    id="boostToggleTtftBoost"
-                    data-boost-toggle="ttftBoost"
-                    aria-checked="false"
-                    aria-label="启用首字优化"
-                  />
-                  <span class="other-switch-slider" aria-hidden="true"></span>
-                </label>
-              </div>
+          <div class="boost-group" data-boost-group="optional">
+            <div class="boost-group-head">
+              <span class="boost-group-title">按需开启</span>
+              <span class="boost-group-badge is-opt">默认关 · 场景专项</span>
             </div>
+            <div class="boost-list" role="list">
+              <div class="boost-row" role="listitem" data-boost-row="dangerGuard">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">防误删护栏</span>
+                  <span class="boost-row-desc">本地秒级拦截高危删库强推与密钥泄露命令</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="dangerGuard"
+                    aria-label="查看「防误删护栏」介绍"
+                    title="移入预览，点击查看拦截记录与介绍"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleDangerGuard"
+                      data-boost-toggle="dangerGuard"
+                      aria-checked="false"
+                      aria-label="启用防误删护栏"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
 
-            <div class="boost-row" role="listitem" data-boost-row="auditSaver">
-              <div class="boost-row-text">
-                <span class="boost-row-title">防审省额度</span>
-                <span class="boost-row-desc">顺应白名单减少误审，监测隐性消耗</span>
+              <div class="boost-row" role="listitem" data-boost-row="auditSaver">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">防审省额度</span>
+                  <span class="boost-row-desc">顺应白名单减少误审，监测隐性消耗</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="auditSaver"
+                    aria-label="查看「防审省额度」介绍"
+                    title="移入预览，点击查看实时自检与介绍"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleAuditSaver"
+                      data-boost-toggle="auditSaver"
+                      aria-checked="false"
+                      aria-label="启用防审省额度"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
               </div>
-              <div class="boost-row-controls">
-                <button
-                  class="boost-info-btn"
-                  type="button"
-                  data-boost-info="auditSaver"
-                  aria-label="查看「防审省额度」介绍"
-                  title="移入预览，点击查看实时自检与介绍"
-                >?</button>
-                <label class="other-switch">
-                  <input
-                    type="checkbox"
-                    id="boostToggleAuditSaver"
-                    data-boost-toggle="auditSaver"
-                    aria-checked="false"
-                    aria-label="启用防审省额度"
-                  />
-                  <span class="other-switch-slider" aria-hidden="true"></span>
-                </label>
-              </div>
-            </div>
 
-            <div class="boost-row" role="listitem" data-boost-row="quotaAutoResume">
-              <div class="boost-row-text">
-                <span class="boost-row-title">额度重置续跑</span>
-                <span class="boost-row-desc">撞墙暂停后等额度恢复自动唤醒续跑</span>
-              </div>
-              <div class="boost-row-controls">
-                <button
-                  class="boost-info-btn"
-                  type="button"
-                  data-boost-info="quotaAutoResume"
-                  aria-label="查看「额度重置续跑」介绍"
-                  title="移入预览，点击查看队列状态与介绍"
-                >?</button>
-                <label class="other-switch">
-                  <input
-                    type="checkbox"
-                    id="boostToggleQuotaAutoResume"
-                    data-boost-toggle="quotaAutoResume"
-                    aria-checked="false"
-                    aria-label="启用额度重置续跑"
-                  />
-                  <span class="other-switch-slider" aria-hidden="true"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="boost-row" role="listitem" data-boost-row="codeDiscipline">
-              <div class="boost-row-text">
-                <span class="boost-row-title">工程纪律</span>
-                <span class="boost-row-desc">先读后改、跑测交差，杜绝过度防御写废话</span>
-              </div>
-              <div class="boost-row-controls">
-                <button
-                  class="boost-info-btn"
-                  type="button"
-                  data-boost-info="codeDiscipline"
-                  aria-label="查看「工程纪律」介绍"
-                  title="移入预览，点击全屏查看"
-                >?</button>
-                <label class="other-switch">
-                  <input
-                    type="checkbox"
-                    id="boostToggleCodeDiscipline"
-                    data-boost-toggle="codeDiscipline"
-                    aria-checked="false"
-                    aria-label="启用工程纪律"
-                  />
-                  <span class="other-switch-slider" aria-hidden="true"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="boost-row" role="listitem" data-boost-row="nativeFastIo">
-              <div class="boost-row-text">
-                <span class="boost-row-title">原生少回合</span>
-                <span class="boost-row-desc">纯规则优化原生读查习惯，少走回合少等审</span>
-              </div>
-              <div class="boost-row-controls">
-                <button
-                  class="boost-info-btn"
-                  type="button"
-                  data-boost-info="nativeFastIo"
-                  aria-label="查看「原生少回合」介绍"
-                  title="移入预览，点击全屏查看"
-                >?</button>
-                <label class="other-switch">
-                  <input
-                    type="checkbox"
-                    id="boostToggleNativeFastIo"
-                    data-boost-toggle="nativeFastIo"
-                    aria-checked="false"
-                    aria-label="启用原生少回合"
-                  />
-                  <span class="other-switch-slider" aria-hidden="true"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="boost-row" role="listitem" data-boost-row="dangerGuard">
-              <div class="boost-row-text">
-                <span class="boost-row-title">防误删护栏</span>
-                <span class="boost-row-desc">本地秒级拦截高危删库强推与密钥泄露命令</span>
-              </div>
-              <div class="boost-row-controls">
-                <button
-                  class="boost-info-btn"
-                  type="button"
-                  data-boost-info="dangerGuard"
-                  aria-label="查看「防误删护栏」介绍"
-                  title="移入预览，点击查看拦截记录与介绍"
-                >?</button>
-                <label class="other-switch">
-                  <input
-                    type="checkbox"
-                    id="boostToggleDangerGuard"
-                    data-boost-toggle="dangerGuard"
-                    aria-checked="false"
-                    aria-label="启用防误删护栏"
-                  />
-                  <span class="other-switch-slider" aria-hidden="true"></span>
-                </label>
-              </div>
-            </div>
-
-            <div class="boost-row" role="listitem" data-boost-row="sessionHandoff">
-              <div class="boost-row-text">
-                <span class="boost-row-title">跨窗接力</span>
-                <span class="boost-row-desc">发言带会话 ID 自动拉清洗摘要，换窗不断记忆</span>
-              </div>
-              <div class="boost-row-controls">
-                <button
-                  class="boost-info-btn"
-                  type="button"
-                  data-boost-info="sessionHandoff"
-                  aria-label="查看「跨窗接力」介绍"
-                  title="移入预览，点击查看自动接力状态与介绍"
-                >?</button>
-                <label class="other-switch">
-                  <input
-                    type="checkbox"
-                    id="boostToggleSessionHandoff"
-                    data-boost-toggle="sessionHandoff"
-                    aria-checked="false"
-                    aria-label="启用跨窗接力"
-                  />
-                  <span class="other-switch-slider" aria-hidden="true"></span>
-                </label>
+              <div class="boost-row" role="listitem" data-boost-row="quotaAutoResume">
+                <div class="boost-row-text">
+                  <span class="boost-row-title">额度重置续跑</span>
+                  <span class="boost-row-desc">撞墙暂停后等额度恢复自动唤醒续跑</span>
+                </div>
+                <div class="boost-row-controls">
+                  <button
+                    class="boost-info-btn"
+                    type="button"
+                    data-boost-info="quotaAutoResume"
+                    aria-label="查看「额度重置续跑」介绍"
+                    title="移入预览，点击查看队列状态与介绍"
+                  >?</button>
+                  <label class="other-switch">
+                    <input
+                      type="checkbox"
+                      id="boostToggleQuotaAutoResume"
+                      data-boost-toggle="quotaAutoResume"
+                      aria-checked="false"
+                      aria-label="启用额度重置续跑"
+                    />
+                    <span class="other-switch-slider" aria-hidden="true"></span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>

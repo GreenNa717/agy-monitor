@@ -21,6 +21,9 @@ import {
   BOOST_RULES_END,
   BOOST_RULES_START,
   COMPACT_MAX_BYTES,
+  DEFAULT_BOOST_CONFIG,
+  OPTIONAL_BOOST_KEYS,
+  RECOMMENDED_BOOST_KEYS,
   buildBoostRulesBlock,
   classifyMediaFileExt,
   compactTextOutput,
@@ -77,21 +80,35 @@ function makeTempPaths(t) {
   };
 }
 
-test('boost preferences default all OFF, support single + bulk enable/disable, and preserve user rules in AGENTS.md', async (t) => {
+test('boost preferences default recommended ON + optional OFF, support single + bulk enable/disable, and preserve user rules in AGENTS.md', async (t) => {
   const { paths } = makeTempPaths(t);
   const store = createStorage(paths);
   const routes = createMonitorHandlers({ paths, storage: store });
 
+  assert.deepEqual(BOOST_KEYS, [...RECOMMENDED_BOOST_KEYS, ...OPTIONAL_BOOST_KEYS]);
+  assert.deepEqual(RECOMMENDED_BOOST_KEYS, [
+    'sessionHandoff',
+    'ttftBoost',
+    'batchOps',
+    'nativeFastIo',
+    'codeDiscipline',
+  ]);
+  assert.deepEqual(OPTIONAL_BOOST_KEYS, [
+    'dangerGuard',
+    'auditSaver',
+    'quotaAutoResume',
+  ]);
+
   const initialPrefs = await routes.get('GET /api/preferences')({});
   assert.deepEqual(initialPrefs.boost, {
-    batchOps: false,
-    ttftBoost: false,
+    sessionHandoff: true,
+    ttftBoost: true,
+    batchOps: true,
+    nativeFastIo: true,
+    codeDiscipline: true,
+    dangerGuard: false,
     auditSaver: false,
     quotaAutoResume: false,
-    codeDiscipline: false,
-    nativeFastIo: false,
-    dangerGuard: false,
-    sessionHandoff: false,
   });
 
   // Legacy removed flags are cleanly stripped during normalization
@@ -125,7 +142,8 @@ test('boost preferences default all OFF, support single + bulk enable/disable, a
     'utf8',
   );
 
-  // Enable one toggle
+  // Reset all OFF first, then enable one toggle to verify isolated rule injection
+  await routes.get('POST /api/preferences/boost')({ all: false });
   const oneOn = await routes.get('POST /api/preferences/boost')({ batchOps: true });
   assert.equal(oneOn.ok, true);
   assert.deepEqual(oneOn.boost, {
@@ -392,7 +410,18 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
   assert.equal(replies.length, 2);
   assert.equal(replies[0].result.serverInfo.name, 'agy-monitor-boost-mcp');
   assert.equal(replies[0].result.capabilities?.tools?.listChanged, true);
-  assert.deepEqual(replies[1].result.tools, [], 'fresh install defaults all boost tools OFF');
+  assert.deepEqual(
+    replies[1].result.tools.map((x) => x.name),
+    [
+      'boost_batch_search',
+      'boost_apply_edits',
+      'boost_run_checks',
+      'boost_read_image',
+      'boost_compress_media',
+      'boost_read_session',
+    ],
+    'fresh install defaults recommended MCP boost tools ON and optional audit tool OFF',
+  );
 
   // Hot notification: toggling user_prefs.json emits notifications/tools/list_changed
   await new Promise((resolve, reject) => {
@@ -452,11 +481,21 @@ test('boost_mcp dynamically gates tools by user_prefs boost flags & works over s
   });
 });
 
-test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover preview -> click fullscreen modal', async () => {
-  // 1. Copy constraints & HTML/bundle integrity
+test('Boost Tab UI: <=30 char rows, <=100 char modal intros, descending tiers, bulk toggles, hover preview -> click fullscreen modal', async () => {
+  // 1. Copy constraints, descending order, tier split & HTML/bundle integrity
   assert.equal(BOOST_ITEMS.length, BOOST_KEYS.length);
   assert.equal(BOOST_ITEMS.length, 8);
+  assert.deepEqual(BOOST_ITEMS.map((item) => item.key), BOOST_KEYS);
+  assert.deepEqual(
+    BOOST_ITEMS.filter((item) => item.tier === 'recommended').map((item) => item.key),
+    RECOMMENDED_BOOST_KEYS,
+  );
+  assert.deepEqual(
+    BOOST_ITEMS.filter((item) => item.tier === 'optional').map((item) => item.key),
+    OPTIONAL_BOOST_KEYS,
+  );
   for (const item of BOOST_ITEMS) {
+    assert.equal(item.defaultEnabled, item.tier === 'recommended');
     const rowLen = item.title.length + item.shortDesc.length;
     assert.ok(rowLen <= 30, `row "${item.title}${item.shortDesc}" exceeds 30 chars (${rowLen})`);
     assert.ok(item.intro.length <= 100, `modal intro for "${item.key}" exceeds 100 chars (${item.intro.length})`);
@@ -465,6 +504,14 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
   const html = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
   assert.match(html, /data-subnav="boost"/);
   assert.match(html, /id="panelBoost"/);
+  assert.match(html, /data-boost-group="recommended"/);
+  assert.match(html, /data-boost-group="optional"/);
+  assert.ok(
+    html.indexOf('data-boost-group="recommended"') < html.indexOf('data-boost-group="optional"'),
+    'recommended group must render before optional group',
+  );
+  const htmlRowKeys = [...html.matchAll(/data-boost-row="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(htmlRowKeys, BOOST_KEYS, 'HTML boost rows must follow descending impact order');
   assert.match(html, /id="boostEnableAllBtn"/);
   assert.match(html, /id="boostDisableAllBtn"/);
   assert.match(html, /id="boostHoverCard"/);
@@ -595,7 +642,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     let quotaResumeFetchCount = 0;
     let dangerGuardFetchCount = 0;
     let sessionHandoffFetchCount = 0;
-    let currentBoost = Object.fromEntries(BOOST_KEYS.map((k) => [k, false]));
+    let currentBoost = { ...DEFAULT_BOOST_CONFIG };
     const apiFetch = async (url, opts = {}) => {
       if (url === '/api/boost/audit-status') {
         auditFetchCount += 1;
@@ -670,21 +717,26 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     };
 
     const hub = createBoostHub({ apiFetch });
+    const infoByKey = (key) => infoBtns.find((b) => b.getAttribute('data-boost-info') === key);
 
-    // Initial state: all OFF
-    assert.equal(elements.get('boostCountBadge').textContent, '0/8');
-    assert.equal(elements.get('boostDisableAllBtn').disabled, true);
+    // Initial state: 5 recommended ON, 3 optional OFF
+    assert.equal(elements.get('boostCountBadge').textContent, '5/8');
+    assert.equal(elements.get('boostDisableAllBtn').disabled, false);
     assert.equal(elements.get('boostEnableAllBtn').disabled, false);
+    for (const toggle of toggles) {
+      const k = toggle.getAttribute('data-boost-toggle');
+      assert.equal(toggle.checked, Boolean(DEFAULT_BOOST_CONFIG[k]), `default toggle state for ${k}`);
+    }
 
     // Hover info button -> side mini hover card shows
-    infoBtns[0].dispatch('mouseenter');
+    infoByKey('batchOps').dispatch('mouseenter');
     assert.equal(elements.get('boostHoverCard').hidden, false);
     assert.equal(elements.get('boostHoverTitle').textContent, '打包合并做');
     assert.equal(elements.get('boostHoverMedia').hidden, true);
     assert.equal(elements.get('boostDetailModal').hidden, true);
 
     // Click info button -> hover card hides, fullscreen modal opens with <= 100-char intro
-    infoBtns[0].dispatch('click');
+    infoByKey('batchOps').dispatch('click');
     assert.equal(elements.get('boostHoverCard').hidden, true);
     assert.equal(elements.get('boostDetailModal').hidden, false);
     assert.equal(elements.get('boostDetailTitle').textContent, '打包合并做');
@@ -696,12 +748,12 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     assert.equal(elements.get('boostDetailModal').hidden, true);
 
     // ttftBoost hover + fullscreen modal display benchmark image and support click zoom toggle
-    infoBtns[1].dispatch('mouseenter');
+    infoByKey('ttftBoost').dispatch('mouseenter');
     assert.equal(elements.get('boostHoverCard').hidden, false);
     assert.equal(elements.get('boostHoverMedia').hidden, false);
     assert.match(elements.get('boostHoverImg').src, /\/api\/asset\?kind=boost&id=ttft-benchmark$/);
 
-    infoBtns[1].dispatch('click');
+    infoByKey('ttftBoost').dispatch('click');
     assert.equal(elements.get('boostDetailModal').hidden, false);
     assert.equal(elements.get('boostDetailTitle').textContent, '首字优化');
     assert.equal(elements.get('boostDetailMedia').hidden, false);
@@ -717,7 +769,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     assert.equal(elements.get('boostDetailModal').hidden, true);
 
     // auditSaver modal displays live audit telemetry panel and supports manual refresh
-    infoBtns[2].dispatch('click');
+    infoByKey('auditSaver').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(elements.get('boostDetailModal').hidden, false);
     assert.equal(elements.get('boostDetailTitle').textContent, '防审省额度');
@@ -735,7 +787,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     assert.equal(elements.get('boostDetailModal').hidden, true);
 
     // quotaAutoResume modal displays runtime queue status
-    infoBtns[3].dispatch('click');
+    infoByKey('quotaAutoResume').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(elements.get('boostDetailModal').hidden, false);
     assert.equal(elements.get('boostDetailAudit').hidden, true);
@@ -746,7 +798,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape' });
 
     // dangerGuard modal displays local guard stats
-    infoBtns[6].dispatch('click');
+    infoByKey('dangerGuard').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(elements.get('boostDetailRuntime').hidden, false);
     assert.equal(dangerGuardFetchCount, 1);
@@ -756,7 +808,7 @@ test('Boost Tab UI: <=30 char rows, <=100 char modal intros, bulk toggles, hover
     for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape' });
 
     // sessionHandoff modal displays benchmark image and live recall hint stats
-    infoBtns[7].dispatch('click');
+    infoByKey('sessionHandoff').dispatch('click');
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(elements.get('boostDetailMedia').hidden, false);
     assert.match(elements.get('boostDetailImg').src, /\/api\/asset\?kind=boost&id=handoff-benchmark$/);
@@ -1561,7 +1613,9 @@ test('sessionHandoff: cleans CHECKPOINT + post-compaction dialogue, strips think
   });
   assert.match(mcpList.result.content[0].text, new RegExp(oldConvId));
 
-  // 6. PreInvocation hook: OFF -> {}; ON + fake UUID / self / /compact -> {}; ON + real UUID -> injects ONCE + logs status
+  // 6. PreInvocation hook: explicit OFF -> {}; default/ON + fake UUID / self / /compact -> {}; default/ON + real UUID -> injects ONCE + logs status
+  fs.mkdirSync(path.dirname(paths.userPrefsFile), { recursive: true });
+  fs.writeFileSync(paths.userPrefsFile, JSON.stringify({ boost: { sessionHandoff: false } }), 'utf8');
   assert.deepEqual(
     evaluateSessionHandoffHook(
       { conversationId: curConvId, lastUserInput: `接手 ${oldConvId} 继续做` },
@@ -1570,7 +1624,8 @@ test('sessionHandoff: cleans CHECKPOINT + post-compaction dialogue, strips think
     {},
   );
 
-  fs.writeFileSync(paths.userPrefsFile, JSON.stringify({ boost: { sessionHandoff: true } }), 'utf8');
+  // Removing user_prefs.json exercises the fresh-install recommended default (ON)
+  fs.rmSync(paths.userPrefsFile, { force: true });
 
   assert.deepEqual(
     evaluateSessionHandoffHook(
@@ -1770,16 +1825,16 @@ test('Gemini efficiency pack: outline search, subagent downgrade rule, thinking_
   assert.equal(guardBefore.activeHeavySession.active, true);
   assert.equal(guardBefore.pendingBoost, null);
 
-  const deferredRes = await routes.get('POST /api/preferences/boost')({ batchOps: true, defer: true });
+  const deferredRes = await routes.get('POST /api/preferences/boost')({ auditSaver: true, defer: true });
   assert.equal(deferredRes.ok, true);
   assert.equal(deferredRes.deferred, true);
-  assert.equal(deferredRes.boost.batchOps, false, 'Live boost stays untouched while deferred');
-  assert.equal(deferredRes.pendingBoost.boost.batchOps, true);
+  assert.equal(deferredRes.boost.auditSaver, false, 'Live boost stays untouched while deferred');
+  assert.equal(deferredRes.pendingBoost.boost.auditSaver, true);
 
   const flushedRes = await routes.get('POST /api/preferences/boost')({ flushDeferred: true });
   assert.equal(flushedRes.ok, true);
   assert.equal(flushedRes.flushed, true);
-  assert.equal(flushedRes.boost.batchOps, true);
+  assert.equal(flushedRes.boost.auditSaver, true);
   assert.equal(flushedRes.pendingBoost, null);
 
   // 4. Modular selective handoff: verbatim pinned invariants + dropTopics folding + preserve protection

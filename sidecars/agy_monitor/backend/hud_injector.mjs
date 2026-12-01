@@ -1409,7 +1409,9 @@ export function buildNativeWallpaperEngineScript() {
       }
 
       var MUT_THROTTLE_MS = 350;
-      var timer = setInterval(scanLayers, 3000);
+      var timer = setInterval(function () {
+        if (!document.hidden && !isWpComposing) scanLayers();
+      }, 6000);
       var resizeTimer = null;
       var onResize = function () {
         if (document.hidden) return;
@@ -1773,6 +1775,7 @@ export function buildNativeHudRendererScript() {
   var VERSION = ${JSON.stringify(NATIVE_HUD_VERSION)};
   var HOST_ID = 'agy-monitor-native-hud';
   var PORTAL_ID = 'agy-monitor-native-hud-portal';
+  var OVERVIEW_ID = 'agy-monitor-overview-card';
   var PROJECT_AGO_STYLE_ID = 'agy-mon-project-ago-style';
   var LEGACY_HUD_ID = 'agy-monitor-cdp-hud';
   var LEGACY_STYLE_ID = 'agy-monitor-cdp-hud-style';
@@ -1791,7 +1794,7 @@ export function buildNativeHudRendererScript() {
   } catch (e) {}
   try {
     var staleNodes = document.querySelectorAll(
-      '#' + HOST_ID + ', #' + PORTAL_ID + ', #' + LEGACY_HUD_ID + ', #' + LEGACY_STYLE_ID + ', #' + LEGACY_POP_ID + ', #' + LEGACY_GUIDE_ID
+      '#' + HOST_ID + ', #' + PORTAL_ID + ', #' + OVERVIEW_ID + ', #' + LEGACY_HUD_ID + ', #' + LEGACY_STYLE_ID + ', #' + LEGACY_POP_ID + ', #' + LEGACY_GUIDE_ID
     );
     for (var si = 0; si < staleNodes.length; si++) {
       var sn = staleNodes[si];
@@ -1799,7 +1802,7 @@ export function buildNativeHudRendererScript() {
       if (typeof sn.__agyDispose === 'function') {
         try { sn.__agyDispose(); } catch (e) {}
         if (sn.parentNode) sn.parentNode.removeChild(sn);
-      } else if (sn.id === HOST_ID || sn.id === PORTAL_ID) {
+      } else if (sn.id === HOST_ID || sn.id === PORTAL_ID || sn.id === OVERVIEW_ID) {
         sn.setAttribute('data-agy-zombie', '1');
         if (sn.shadowRoot && !sn.shadowRoot.getElementById('agy-mon-zombie-kill')) {
           var kz0 = document.createElement('style');
@@ -1828,9 +1831,10 @@ export function buildNativeHudRendererScript() {
     guideVisible: false,
     hoverRing: false,
     hoverQuota: false,
+    overviewCollapsed: false,
     lastCardWidth: 0,
     data: null,
-    display: { showSpeed: true, showCacheHit: true, showModel: true, showContext: true, showQuota: true, updatedAtMs: 0 },
+    display: { showSpeed: true, showCacheHit: true, showModel: true, showContext: true, showQuota: true, showOverviewCard: true, updatedAtMs: 0 },
     dirtyDisplayPatch: null
   };
 
@@ -2217,6 +2221,109 @@ export function buildNativeHudRendererScript() {
     (document.documentElement || document.body).appendChild(portalHost);
   } catch (e) {}
 
+  // Right-hand Overview panel native-styled telemetry card (Shadow DOM isolated, zero host CSS leak)
+  var overviewHost = document.createElement('div');
+  overviewHost.id = OVERVIEW_ID;
+  overviewHost.setAttribute('data-no-drag', '');
+  overviewHost.style.cssText = 'display:block;width:100%;box-sizing:border-box;';
+  var overviewShadow = overviewHost.attachShadow({ mode: 'open' });
+  overviewShadow.innerHTML = [
+    '<style>',
+    ':host { display: block; width: 100%; margin: 6px 0 8px; user-select: none; font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif; color: #e4e4ec; --ov-accent: #5b8cff; --ov-bg: rgba(255, 255, 255, 0.035); --ov-bg-hover: rgba(255, 255, 255, 0.06); --ov-border: rgba(255, 255, 255, 0.09); --ov-track: rgba(255, 255, 255, 0.11); --ov-text: #e6e7ef; --ov-muted: rgba(226, 232, 240, 0.58); --ov-cache: #6ee7b7; --ov-chip-bg: rgba(255, 255, 255, 0.06); }',
+    ':host([data-theme="light"]) { color: #1d1c22; --ov-bg: rgba(15, 23, 42, 0.03); --ov-bg-hover: rgba(15, 23, 42, 0.055); --ov-border: rgba(15, 23, 42, 0.10); --ov-track: rgba(15, 23, 42, 0.10); --ov-text: #1e293b; --ov-muted: rgba(51, 65, 85, 0.66); --ov-cache: #0f766e; --ov-chip-bg: rgba(15, 23, 42, 0.055); }',
+    '* { box-sizing: border-box; }',
+    '.ov-card { border-radius: 9px; border: 1px solid var(--ov-border); background: var(--ov-bg); padding: 8px 9px; transition: border-color 0.2s ease, background 0.2s ease; }',
+    '.ov-card:hover { border-color: color-mix(in srgb, var(--ov-accent) 32%, var(--ov-border)); }',
+    '.ov-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; border: 0; background: transparent; padding: 0; color: inherit; cursor: pointer; font: inherit; text-align: left; }',
+    '.ov-head-left { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }',
+    '.ov-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--ov-accent); flex-shrink: 0; }',
+    '.ov-title { font-size: 11px; font-weight: 600; color: var(--ov-text); white-space: nowrap; flex-shrink: 0; letter-spacing: 0.01em; }',
+    '.ov-model { font-size: 10.5px; color: var(--ov-muted); background: var(--ov-chip-bg); padding: 1px 6px; border-radius: 999px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }',
+    '.ov-chev { font-size: 10px; color: var(--ov-muted); flex-shrink: 0; transition: transform 0.18s ease; }',
+    '.ov-card[data-collapsed="1"] .ov-chev { transform: rotate(-90deg); }',
+    '.ov-body { margin-top: 7px; display: flex; flex-direction: column; gap: 7px; }',
+    '.ov-card[data-collapsed="1"] .ov-body { display: none; }',
+    '.ov-sec { display: flex; flex-direction: column; gap: 3px; }',
+    '.ov-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; line-height: 1.25; }',
+    '.ov-lbl { color: var(--ov-muted); white-space: nowrap; flex-shrink: 0; }',
+    '.ov-val { color: var(--ov-text); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.ov-bar { width: 100%; height: 3.5px; border-radius: 999px; background: var(--ov-track); overflow: hidden; }',
+    '.ov-fill { height: 100%; width: 0%; border-radius: inherit; background: var(--ov-accent); transition: width 0.25s ease, background-color 0.25s ease; }',
+    '.ov-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }',
+    '.ov-stat { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px 6px; border-radius: 6px; background: var(--ov-chip-bg); font-size: 10.5px; min-width: 0; }',
+    '.ov-stat-k { color: var(--ov-muted); flex-shrink: 0; }',
+    '.ov-stat-v { color: var(--ov-text); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.ov-stat-v.is-cache { color: var(--ov-cache); }',
+    '.ov-quota-wrap { padding-top: 5px; border-top: 1px solid var(--ov-border); display: flex; flex-direction: column; gap: 5px; }',
+    '.ov-quota-wrap[data-hidden="1"] { display: none; }',
+    '.ov-qgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }',
+    '.ov-qitem { display: flex; flex-direction: column; gap: 3px; min-width: 0; }',
+    '.ov-qhead { display: flex; align-items: baseline; justify-content: space-between; gap: 3px; font-size: 10.5px; line-height: 1.2; }',
+    '.ov-qpct { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ov-text); }',
+    '.ov-qrst { font-size: 9.5px; color: var(--ov-muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '</style>',
+    '<div class="ov-card" id="ovCard" data-collapsed="0">',
+      '<button type="button" class="ov-head" id="ovHead" aria-expanded="true">',
+        '<span class="ov-head-left">',
+          '<span class="ov-dot" id="ovDot"></span>',
+          '<span class="ov-title">AGY 遥测</span>',
+          '<span class="ov-model" id="ovModel">--</span>',
+        '</span>',
+        '<span class="ov-chev" aria-hidden="true">▾</span>',
+      '</button>',
+      '<div class="ov-body" id="ovBody">',
+        '<div class="ov-sec">',
+          '<div class="ov-row"><span class="ov-lbl">上下文</span><span class="ov-val" id="ovCtxVal">0% · 0 / 512k</span></div>',
+          '<div class="ov-bar"><div class="ov-fill" id="ovCtxFill"></div></div>',
+        '</div>',
+        '<div class="ov-stats">',
+          '<div class="ov-stat"><span class="ov-stat-k">速率</span><span class="ov-stat-v" id="ovSpeed">--</span></div>',
+          '<div class="ov-stat"><span class="ov-stat-k">缓存</span><span class="ov-stat-v is-cache" id="ovCache">--</span></div>',
+        '</div>',
+        '<div class="ov-quota-wrap" id="ovQuotaWrap" data-hidden="0">',
+          '<div class="ov-row"><span class="ov-lbl" id="ovQuotaTitle">额度 · Gemini</span><span class="ov-qrst" id="ovQuotaSub">5h / 周</span></div>',
+          '<div class="ov-qgrid">',
+            '<div class="ov-qitem">',
+              '<div class="ov-qhead"><span class="ov-lbl">5h</span><span class="ov-qpct" id="ovQ5hPct">--</span></div>',
+              '<div class="ov-bar"><div class="ov-fill" id="ovQ5hFill"></div></div>',
+              '<div class="ov-qrst" id="ovQ5hRst"></div>',
+            '</div>',
+            '<div class="ov-qitem">',
+              '<div class="ov-qhead"><span class="ov-lbl">周</span><span class="ov-qpct" id="ovQWkPct">--</span></div>',
+              '<div class="ov-bar"><div class="ov-fill" id="ovQWkFill"></div></div>',
+              '<div class="ov-qrst" id="ovQWkRst"></div>',
+            '</div>',
+          '</div>',
+        '</div>',
+      '</div>',
+    '</div>'
+  ].join('');
+  var $ov = function (id) { return overviewShadow.getElementById(id); };
+  var ovCard = $ov('ovCard');
+  var ovHead = $ov('ovHead');
+  var ovModel = $ov('ovModel');
+  var ovCtxVal = $ov('ovCtxVal');
+  var ovCtxFill = $ov('ovCtxFill');
+  var ovSpeed = $ov('ovSpeed');
+  var ovCache = $ov('ovCache');
+  var ovQuotaWrap = $ov('ovQuotaWrap');
+  var ovQuotaTitle = $ov('ovQuotaTitle');
+  var ovQ5hPct = $ov('ovQ5hPct');
+  var ovQ5hFill = $ov('ovQ5hFill');
+  var ovQ5hRst = $ov('ovQ5hRst');
+  var ovQWkPct = $ov('ovQWkPct');
+  var ovQWkFill = $ov('ovQWkFill');
+  var ovQWkRst = $ov('ovQWkRst');
+  if (ovHead) {
+    ovHead.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      state.overviewCollapsed = !state.overviewCollapsed;
+      if (ovCard) ovCard.setAttribute('data-collapsed', state.overviewCollapsed ? '1' : '0');
+      ovHead.setAttribute('aria-expanded', state.overviewCollapsed ? 'false' : 'true');
+    });
+  }
+
   shadow.innerHTML = [
     '<style>',
     ':host { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 580px; margin-right: 4px; position: relative; height: 24px; user-select: none; -webkit-app-region: no-drag; font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #e4e4ec; --hud-dur: 0.44s; --hud-ease: cubic-bezier(0.32, 0.04, 0.20, 1); --hud-fade: 0.28s; --hud-accent: #5b8cff; --hud-bg: rgba(33, 37, 51, 0.30); --hud-bg-hover: rgba(33, 37, 51, 0.44); --hud-border: rgba(255, 255, 255, 0.13); --hud-border-hover: rgba(255, 255, 255, 0.24); --hud-track: rgba(255, 255, 255, 0.22); --hud-text: #e8e7ef; --hud-muted: #b8b8c4; --hud-cache: #b8dfcf; --hud-dot: rgba(255, 255, 255, 0.40); }',
@@ -2328,6 +2435,7 @@ export function buildNativeHudRendererScript() {
       '<button type="button" class="pop-row" data-key="showModel"><span class="pop-left"><span class="pop-box"></span><span class="pop-lbl">上游模型</span></span><span class="pop-val">--</span></button>',
       '<button type="button" class="pop-row" data-key="showContext"><span class="pop-left"><span class="pop-box"></span><span class="pop-lbl">上下文占用</span></span><span class="pop-val">0%</span></button>',
       '<button type="button" class="pop-row" data-key="showQuota"><span class="pop-left"><span class="pop-box"></span><span class="pop-lbl">账号剩余额度</span></span><span class="pop-val">--</span></button>',
+      '<button type="button" class="pop-row" data-key="showOverviewCard"><span class="pop-left"><span class="pop-box"></span><span class="pop-lbl">概览栏状态卡</span></span><span class="pop-val">开</span></button>',
       '<div class="pop-foot"><button type="button" class="pop-guide-row" id="guideBtn" data-pinned="0"><span class="pop-left"><span class="pop-q">?</span><span>如何打开 AGY 控制台</span></span><span>▸</span></button></div>',
     '</div>',
     '<div class="guide-card" id="guideCard"><div class="guide-cap">打开方式：右上角 Plugins → AGY 控制台</div><img class="guide-img" id="guideImg" alt="AGY 控制台打开指引" /></div>'
@@ -2364,6 +2472,7 @@ export function buildNativeHudRendererScript() {
   function applyThemeAttr(themeName) {
     host.setAttribute('data-theme', themeName);
     portalHost.setAttribute('data-theme', themeName);
+    overviewHost.setAttribute('data-theme', themeName);
   }
 
   function syncTheme() {
@@ -2706,16 +2815,55 @@ export function buildNativeHudRendererScript() {
     return label;
   }
 
+  var lastRenderSig = '';
+
   function render() {
     if (state.disposed) return;
     var m = resolveEffectiveMetrics();
     var accent = m.accent || '#5b8cff';
-    host.style.setProperty('--hud-accent', accent);
-    portalHost.style.setProperty('--hud-accent', accent);
-
-    // Sync translucent pill & popover colors dynamically with composer bubble & blend settings
     var isLight = host.getAttribute('data-theme') === 'light';
     var isLite = Boolean(m.liteMode);
+    var rawPct = Math.max(0, Math.min(999, Math.round(m.percent || 0)));
+    var nowMs = Date.now();
+    var qp = resolveActiveQuotaPair(m.quota, m.upstreamModelId);
+    var quotaGloballyEnabled = m.quotaQueryEnabled !== false;
+    var r5h = qp.fiveHour ? ((typeof qp.fiveHour.pct === 'number' ? Math.round(qp.fiveHour.pct) : '') + ':' + fmtQuotaReset(qp.fiveHour.resetTimeMs, qp.fiveHour.isFull, nowMs)) : '';
+    var rWk = qp.weekly ? ((typeof qp.weekly.pct === 'number' ? Math.round(qp.weekly.pct) : '') + ':' + fmtQuotaReset(qp.weekly.resetTimeMs, qp.weekly.isFull, nowMs)) : '';
+    var d = state.display;
+    var renderSig = [
+      rawPct,
+      Math.round(m.totalUsed || 0),
+      Math.round(m.windowCap || 0),
+      typeof m.tokPerSec === 'number' ? m.tokPerSec.toFixed(1) : '',
+      typeof m.cacheHitPct === 'number' ? m.cacheHitPct : '',
+      m.upstreamModelId || '',
+      accent,
+      m.bubbleColor || '',
+      m.hostBlendPct || 25,
+      isLight ? 1 : 0,
+      isLite ? 1 : 0,
+      quotaGloballyEnabled ? 1 : 0,
+      qp.label || '',
+      r5h,
+      rWk,
+      d.showSpeed ? 1 : 0,
+      d.showCacheHit ? 1 : 0,
+      d.showModel ? 1 : 0,
+      d.showContext ? 1 : 0,
+      d.showQuota ? 1 : 0,
+      d.showOverviewCard !== false ? 1 : 0,
+      Math.round(state.lastCardWidth || 0),
+      host.isConnected ? 1 : 0,
+      overviewHost.isConnected ? 1 : 0
+    ].join('|');
+    if (renderSig === lastRenderSig) return;
+    lastRenderSig = renderSig;
+
+    host.style.setProperty('--hud-accent', accent);
+    portalHost.style.setProperty('--hud-accent', accent);
+    overviewHost.style.setProperty('--ov-accent', accent);
+
+    // Sync translucent pill & popover colors dynamically with composer bubble & blend settings
     host.setAttribute('data-lite', isLite ? '1' : '0');
     portalHost.setAttribute('data-lite', isLite ? '1' : '0');
     if (!isLight) {
@@ -2733,7 +2881,6 @@ export function buildNativeHudRendererScript() {
       portalHost.style.removeProperty('--pop-bg');
     }
 
-    var rawPct = Math.max(0, Math.min(999, Math.round(m.percent || 0)));
     var clampedPct = Math.min(100, rawPct);
     var arcColor = rawPct >= 90 ? '#ef5350' : (rawPct >= 75 ? '#e99315' : accent);
     var offset = RING_C * (1 - clampedPct / 100);
@@ -2752,8 +2899,6 @@ export function buildNativeHudRendererScript() {
     mModel.textContent = m.upstreamModelId || '--';
 
     // Dual-ring quota pill (left: 5h, right: weekly)
-    var nowMs = Date.now();
-    var qp = resolveActiveQuotaPair(m.quota, m.upstreamModelId);
     var txt5h = applyQuotaArc(q5hArc, q5hTxt, qp.fiveHour, nowMs);
     var txtWk = applyQuotaArc(qWkArc, qWkTxt, qp.weekly, nowMs);
     quotaTip.textContent = qp.label + ' 剩余额度（左 5h · 右周）';
@@ -2768,9 +2913,9 @@ export function buildNativeHudRendererScript() {
       showCacheHit: typeof m.cacheHitPct === 'number' ? (m.cacheHitPct + '%') : '--',
       showModel: m.upstreamModelId || '--',
       showContext: m.totalUsed > 0 ? (fmtTokK(m.totalUsed) + ' / ' + fmtTokK(m.windowCap)) : '0%',
-      showQuota: qPopVal
+      showQuota: qPopVal,
+      showOverviewCard: state.display.showOverviewCard !== false ? '已开启' : '已关闭'
     };
-    var quotaGloballyEnabled = m.quotaQueryEnabled !== false;
     var rows = popEl.querySelectorAll('.pop-row');
     for (var i = 0; i < rows.length; i++) {
       var key = rows[i].getAttribute('data-key');
@@ -2784,7 +2929,111 @@ export function buildNativeHudRendererScript() {
       var val = rows[i].querySelector('.pop-val');
       if (val && Object.prototype.hasOwnProperty.call(valMap, key)) val.textContent = valMap[key];
     }
+    renderOverviewCard(m, rawPct, clampedPct, arcColor, qp, nowMs, quotaGloballyEnabled);
+    ensureOverviewDocked();
     applyLayout(state.lastCardWidth);
+  }
+
+  function applyOverviewQuotaBar(pctEl, fillEl, rstEl, bucket, nowMs) {
+    var pct = bucket && typeof bucket.pct === 'number' && isFinite(bucket.pct)
+      ? Math.max(0, Math.min(100, Math.round(bucket.pct)))
+      : null;
+    if (pct === null) {
+      if (pctEl) pctEl.textContent = '--';
+      if (fillEl) { fillEl.style.width = '0%'; fillEl.style.backgroundColor = 'var(--ov-muted)'; }
+      if (rstEl) rstEl.textContent = '';
+      return;
+    }
+    var col = pickQuotaColor(pct);
+    if (pctEl) { pctEl.textContent = pct + '%'; pctEl.style.color = col; }
+    if (fillEl) { fillEl.style.width = pct + '%'; fillEl.style.backgroundColor = col; }
+    if (rstEl) {
+      var rst = fmtQuotaReset(bucket.resetTimeMs, bucket.isFull, nowMs);
+      rstEl.textContent = rst ? (rst + ' 重置') : (bucket.isFull ? '满额' : '');
+    }
+  }
+
+  function renderOverviewCard(m, rawPct, clampedPct, arcColor, qp, nowMs, quotaGloballyEnabled) {
+    var modelLabel = m.upstreamModelId || '--';
+    if (ovModel) {
+      ovModel.textContent = modelLabel;
+      ovModel.title = modelLabel;
+    }
+    if (ovCtxVal) {
+      ovCtxVal.textContent = rawPct + '% · ' + fmtTokK(m.totalUsed) + ' / ' + fmtTokK(m.windowCap);
+    }
+    if (ovCtxFill) {
+      ovCtxFill.style.width = clampedPct + '%';
+      ovCtxFill.style.backgroundColor = arcColor;
+    }
+    if (ovSpeed) {
+      ovSpeed.textContent = (typeof m.tokPerSec === 'number' && m.tokPerSec > 0)
+        ? ((m.tokPerSec >= 100 ? Math.round(m.tokPerSec) : m.tokPerSec.toFixed(1)) + ' tok/s')
+        : '--';
+    }
+    if (ovCache) {
+      ovCache.textContent = typeof m.cacheHitPct === 'number' ? (m.cacheHitPct + '%') : '--';
+    }
+    var hasQuota = quotaGloballyEnabled && Boolean(qp && (qp.fiveHour || qp.weekly));
+    if (ovQuotaWrap) {
+      ovQuotaWrap.setAttribute('data-hidden', hasQuota ? '0' : '1');
+    }
+    if (hasQuota) {
+      if (ovQuotaTitle) ovQuotaTitle.textContent = '额度 · ' + (qp.label || '账号');
+      applyOverviewQuotaBar(ovQ5hPct, ovQ5hFill, ovQ5hRst, qp.fiveHour, nowMs);
+      applyOverviewQuotaBar(ovQWkPct, ovQWkFill, ovQWkRst, qp.weekly, nowMs);
+    }
+  }
+
+  function findOverviewAnchor() {
+    try {
+      var panel = document.querySelector('[data-testid="overview-panel"]');
+      if (panel && panel.offsetParent !== null) {
+        var rows = panel.querySelectorAll('[data-testid^="overview-panel-row-"]');
+        if (rows && rows.length > 0) {
+          var lastRow = rows[rows.length - 1];
+          var groupEl = lastRow.parentElement;
+          if (groupEl && groupEl !== panel && groupEl.parentElement) {
+            return { container: groupEl.parentElement, after: groupEl };
+          }
+          if (lastRow.parentElement) {
+            return { container: lastRow.parentElement, after: lastRow };
+          }
+        }
+        return { container: panel, after: null };
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function ensureOverviewDocked() {
+    if (isStaleInstance()) return false;
+    try {
+      var dupOvs = document.querySelectorAll('#' + OVERVIEW_ID);
+      for (var oi = 0; oi < dupOvs.length; oi++) {
+        var dov = dupOvs[oi];
+        if (dov === overviewHost || dov.getAttribute('data-agy-zombie') === '1') continue;
+        if (dov.parentNode) dov.parentNode.removeChild(dov);
+      }
+    } catch (e) {}
+    if (state.display.showOverviewCard === false) {
+      if (overviewHost.parentNode) overviewHost.parentNode.removeChild(overviewHost);
+      return false;
+    }
+    var anchor = findOverviewAnchor();
+    if (!anchor || !anchor.container) {
+      if (overviewHost.parentNode) overviewHost.parentNode.removeChild(overviewHost);
+      return false;
+    }
+    if (anchor.after && anchor.after.parentElement === anchor.container) {
+      var nextSib = anchor.after.nextSibling;
+      if (overviewHost.parentElement !== anchor.container || overviewHost.previousSibling !== anchor.after) {
+        anchor.container.insertBefore(overviewHost, nextSib);
+      }
+    } else if (overviewHost.parentElement !== anchor.container) {
+      anchor.container.appendChild(overviewHost);
+    }
+    return true;
   }
 
   var observedFooter = null;
@@ -2953,6 +3202,7 @@ export function buildNativeHudRendererScript() {
         showModel: state.display.showModel,
         showContext: state.display.showContext,
         showQuota: state.display.showQuota,
+        showOverviewCard: state.display.showOverviewCard !== false,
         updatedAtMs: state.display.updatedAtMs
       };
       render();
@@ -3004,32 +3254,38 @@ export function buildNativeHudRendererScript() {
   // Self-healing DOM & theme observers
   var rafId = 0;
   var domObs = null;
+  var STREAM_SKIP_TAGS = { SPAN: 1, P: 1, CODE: 1, PRE: 1, BR: 1, SVG: 1, PATH: 1, STRONG: 1, EM: 1, A: 1, LI: 1, B: 1, I: 1 };
   if (typeof MutationObserver === 'function' && document.body) {
     domObs = new MutationObserver(function (mutations) {
-      if (state.disposed || isHudComposing) return;
-      if (!host.isConnected) {
+      if (state.disposed || isHudComposing || document.hidden) return;
+      if (!host.isConnected || (state.display.showOverviewCard !== false && !overviewHost.isConnected)) {
         if (!rafId) {
           rafId = requestAnimationFrame(function () {
             rafId = 0;
             ensureDocked();
+            ensureOverviewDocked();
             render();
           });
         }
       }
-      if (state.data && state.data.projectLastActive && mutations && mutations.length) {
-        for (var mi = 0; mi < mutations.length; mi++) {
+      if (state.data && state.data.projectLastActive && mutations && mutations.length && Date.now() - lastProjectAgoRenderAt >= 2000) {
+        var inspected = 0;
+        for (var mi = 0; mi < mutations.length && inspected < 12; mi++) {
           var added = mutations[mi].addedNodes;
           if (!added || !added.length) continue;
-          for (var ai = 0; ai < added.length; ai++) {
+          for (var ai = 0; ai < added.length && inspected < 12; ai++) {
             var an = added[ai];
-            if (an && an.nodeType === 1 && !(an.getAttribute && an.getAttribute('data-agy-project-ago') === '1')) {
-              if (
-                (an.getAttribute && an.getAttribute('data-testid') === 'project-header-container') ||
-                (an.querySelector && an.querySelector('[data-testid="project-header-container"]'))
-              ) {
-                scheduleProjectAgoRender();
-                return;
-              }
+            if (!an || an.nodeType !== 1) continue;
+            var tag = an.tagName;
+            if (tag && STREAM_SKIP_TAGS[tag]) continue;
+            inspected += 1;
+            if (an.getAttribute && an.getAttribute('data-agy-project-ago') === '1') continue;
+            if (
+              (an.getAttribute && an.getAttribute('data-testid') === 'project-header-container') ||
+              (an.querySelector && an.querySelector('[data-testid="project-header-container"]'))
+            ) {
+              scheduleProjectAgoRender();
+              return;
             }
           }
         }
@@ -3050,6 +3306,7 @@ export function buildNativeHudRendererScript() {
       if (typeof host.__agyDispose === 'function') host.__agyDispose();
       return;
     }
+    if (document.hidden) return;
     var curPath = String(location.pathname || '');
     if (curPath !== lastRoutePath) {
       lastRoutePath = curPath;
@@ -3058,13 +3315,15 @@ export function buildNativeHudRendererScript() {
       renderProjectLastActive();
       return;
     }
-    if (!host.isConnected) {
-      if (ensureDocked()) render();
+    if (!host.isConnected || (state.display.showOverviewCard !== false && !overviewHost.isConnected)) {
+      var reDocked = ensureDocked();
+      var reOv = ensureOverviewDocked();
+      if (reDocked || reOv) render();
     }
     if (state.data && state.data.projectLastActive && Date.now() - lastProjectAgoRenderAt >= 30000) {
       renderProjectLastActive();
     }
-  }, 2000);
+  }, 4000);
 
   function disposeSelf() {
     if (state.disposed) return;
@@ -3085,15 +3344,18 @@ export function buildNativeHudRendererScript() {
     cleanupProjectAgoBadges();
     if (host.parentNode) host.parentNode.removeChild(host);
     if (portalHost.parentNode) portalHost.parentNode.removeChild(portalHost);
+    if (overviewHost.parentNode) overviewHost.parentNode.removeChild(overviewHost);
     if (window.__agyMonitorNativeHud && window.__agyMonitorNativeHud.version === VERSION) {
       delete window.__agyMonitorNativeHud;
     }
   }
   host.__agyDispose = disposeSelf;
   portalHost.__agyDispose = disposeSelf;
+  overviewHost.__agyDispose = disposeSelf;
 
   syncTheme();
   ensureDocked();
+  ensureOverviewDocked();
   render();
 
   function syncHudPayload(payload) {
@@ -3118,6 +3380,7 @@ export function buildNativeHudRendererScript() {
             showModel: inc.showModel !== false,
             showContext: inc.showContext !== false,
             showQuota: inc.showQuota !== false,
+            showOverviewCard: inc.showOverviewCard !== false,
             updatedAtMs: Number(inc.updatedAtMs) || 0
           };
         }
@@ -3125,7 +3388,8 @@ export function buildNativeHudRendererScript() {
     }
     syncTheme();
     var docked = ensureDocked();
-    if (docked) render();
+    var ovDocked = ensureOverviewDocked();
+    if (docked || ovDocked) render();
     renderProjectLastActive();
     var patch = state.dirtyDisplayPatch;
     if (patch) state.dirtyDisplayPatch = null;
@@ -3607,6 +3871,10 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
   }
 
   const trackedContents = new Set();
+  const wcHudMounted = new WeakMap();
+  const wcHudGuideMtime = new WeakMap();
+  const wcLastHudSig = new WeakMap();
+  const wcLastProbeAt = new WeakMap();
   const wcAppliedCssTag = new WeakMap();
   const wcOwnedWallpaper = new WeakSet();
   const wcAppliedI18nTag = new WeakMap();
@@ -3687,6 +3955,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         showModel: true,
         showContext: true,
         showQuota: true,
+        showOverviewCard: true,
         updatedAtMs: 0,
       });
       const accent = (themes && themes.colors && typeof themes.colors.accent === 'string')
@@ -3718,7 +3987,6 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         hostBlendPct,
         liteMode,
         display,
-        guideImageDataUri: getGuideDataUri(),
       };
     }
 
@@ -3764,9 +4032,20 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         } catch {}
       }
       const rendererSrc = wantNative ? getRendererSource() : '';
+      const guideUri = wantNative ? getGuideDataUri() : '';
+      const guideStamp = guideUri ? cachedGuideMtime : 0;
+      const slimPayloadJson = wantNative && payload ? JSON.stringify(payload) : '';
+      let fullPayloadWithGuideJson = '';
+      const getPayloadWithGuideJson = () => {
+        if (!fullPayloadWithGuideJson) {
+          fullPayloadWithGuideJson = JSON.stringify({ ...payload, guideImageDataUri: guideUri });
+        }
+        return fullPayloadWithGuideJson;
+      };
       const wpEngineSrc = wantNativeWallpaper ? getWallpaperEngineSource() : '';
       const wpCss = wantNativeWallpaper ? getWallpaperCssInfo() : { cssText: '', cssTag: '' };
       const hostI18n = wantHostI18n ? getHostI18nInfo() : { src: '', tag: '' };
+      const nowLoop = Date.now();
       let mountedCount = 0;
       let wallpaperCount = 0;
       let i18nCount = 0;
@@ -3779,52 +4058,88 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
           continue;
         }
         if (!isHubWebContents(wc)) continue;
+        const probeDue = Boolean(forceStatus || nowLoop - (wcLastProbeAt.get(wc) || 0) >= 12000);
         try {
-          // 1. Native Shadow DOM Composer HUD
+          // 1. Native Shadow DOM Composer HUD (delta IPC push: only transmit ~60KB rendererSrc & guide image on mount)
           if (!wantNative) {
-            await wc.executeJavaScript(
-              '(() => { try { if (window.__agyMonitorNativeHud && typeof window.__agyMonitorNativeHud.dispose === "function") { window.__agyMonitorNativeHud.dispose(); } var nodes = document.querySelectorAll("#agy-monitor-native-hud, #agy-monitor-native-hud-portal, #agy-monitor-cdp-hud, #agy-monitor-cdp-hud-style, #agy-monitor-cdp-hud-popover, #agy-monitor-cdp-hud-guide"); for (var i = 0; i < nodes.length; i++) { var n = nodes[i]; if (n && typeof n.__agyDispose === "function") { try { n.__agyDispose(); } catch {} } if (n && n.parentNode) n.parentNode.removeChild(n); } try { delete window.__agyMonitorNativeHud; } catch {} } catch {} })()',
-              false,
-            ).catch(() => {});
+            if (wcHudMounted.get(wc) || forceStatus) {
+              await wc.executeJavaScript(
+                '(() => { try { if (window.__agyMonitorNativeHud && typeof window.__agyMonitorNativeHud.dispose === "function") { window.__agyMonitorNativeHud.dispose(); } var nodes = document.querySelectorAll("#agy-monitor-native-hud, #agy-monitor-native-hud-portal, #agy-monitor-overview-card, #agy-monitor-cdp-hud, #agy-monitor-cdp-hud-style, #agy-monitor-cdp-hud-popover, #agy-monitor-cdp-hud-guide"); for (var i = 0; i < nodes.length; i++) { var n = nodes[i]; if (n && typeof n.__agyDispose === "function") { try { n.__agyDispose(); } catch {} } if (n && n.parentNode) n.parentNode.removeChild(n); } try { delete window.__agyMonitorNativeHud; } catch {} } catch {} })()',
+                false,
+              ).catch(() => {});
+              wcHudMounted.delete(wc);
+              wcHudGuideMtime.delete(wc);
+              wcLastHudSig.delete(wc);
+            }
           } else if (rendererSrc) {
-            const expr =
-              '(() => {' +
-              ' if (!window.__agyMonitorNativeHud || window.__agyMonitorNativeHud.version !== ' + JSON.stringify(VERSION) + ') {' +
-              '   try { (0, eval)(' + JSON.stringify(rendererSrc) + '); } catch (e) { return { hudInjected: false }; }' +
-              ' }' +
-              ' return window.__agyMonitorNativeHud ? window.__agyMonitorNativeHud.sync(' + JSON.stringify(payload) + ') : { hudInjected: false };' +
-              '})()';
-            const res = await wc.executeJavaScript(expr, false).catch(() => null);
-            if (res && res.hudInjected) {
+            const alreadyMounted = wcHudMounted.get(wc) === true;
+            const needGuide = guideStamp > 0 && wcHudGuideMtime.get(wc) !== guideStamp;
+            const payloadChanged = wcLastHudSig.get(wc) !== slimPayloadJson;
+            if (alreadyMounted && !needGuide && !payloadChanged && !probeDue) {
               mountedCount += 1;
-            }
-            if (res && res.activeView && res.focused !== false) {
-              const av = res.activeView;
-              if (av.convId) focusedConvId = av.convId;
-              const sig = [av.convId || '', av.workspace || '', av.title || '', av.isNewConversation ? '1' : '0'].join('|');
-              if (sig && sig !== '|||' && sig !== lastViewSig) {
-                lastViewSig = sig;
-                atomicWriteJsonSafe(ACTIVE_VIEW_FILE, {
-                  convId: av.convId || '',
-                  workspace: av.workspace || '',
-                  title: av.title || '',
-                  isNewConversation: Boolean(av.isNewConversation),
-                  source: 'native_dom',
-                  updatedAtMs: Date.now(),
-                });
+            } else {
+              let res = null;
+              if (alreadyMounted) {
+                const deltaJson = needGuide ? getPayloadWithGuideJson() : slimPayloadJson;
+                const deltaExpr =
+                  '(() => {' +
+                  ' if (!window.__agyMonitorNativeHud || window.__agyMonitorNativeHud.version !== ' + JSON.stringify(VERSION) + ') return { needsMount: true };' +
+                  ' return window.__agyMonitorNativeHud.sync(' + deltaJson + ');' +
+                  '})()';
+                res = await wc.executeJavaScript(deltaExpr, false).catch(() => null);
               }
-            }
-            if (res && res.displayPatch && typeof res.displayPatch === 'object') {
-              if (!latestPatch || (Number(res.displayPatch.updatedAtMs) || 0) >= (Number(latestPatch.updatedAtMs) || 0)) {
-                latestPatch = res.displayPatch;
+              if (!alreadyMounted || !res || res.needsMount) {
+                const mountJson = guideStamp > 0 ? getPayloadWithGuideJson() : slimPayloadJson;
+                const mountExpr =
+                  '(() => {' +
+                  ' if (!window.__agyMonitorNativeHud || window.__agyMonitorNativeHud.version !== ' + JSON.stringify(VERSION) + ') {' +
+                  '   try { (0, eval)(' + JSON.stringify(rendererSrc) + '); } catch (e) { return { hudInjected: false }; }' +
+                  ' }' +
+                  ' return window.__agyMonitorNativeHud ? window.__agyMonitorNativeHud.sync(' + mountJson + ') : { hudInjected: false };' +
+                  '})()';
+                res = await wc.executeJavaScript(mountExpr, false).catch(() => null);
+                if (res && res.hudInjected) {
+                  wcHudMounted.set(wc, true);
+                  if (guideStamp > 0) wcHudGuideMtime.set(wc, guideStamp);
+                } else {
+                  wcHudMounted.delete(wc);
+                }
+              } else if (needGuide && res && res.hudInjected) {
+                wcHudGuideMtime.set(wc, guideStamp);
+              }
+              if (res && res.hudInjected) {
+                mountedCount += 1;
+                wcLastHudSig.set(wc, slimPayloadJson);
+                wcLastProbeAt.set(wc, nowLoop);
+              }
+              if (res && res.activeView && res.focused !== false) {
+                const av = res.activeView;
+                if (av.convId) focusedConvId = av.convId;
+                const sig = [av.convId || '', av.workspace || '', av.title || '', av.isNewConversation ? '1' : '0'].join('|');
+                if (sig && sig !== '|||' && sig !== lastViewSig) {
+                  lastViewSig = sig;
+                  atomicWriteJsonSafe(ACTIVE_VIEW_FILE, {
+                    convId: av.convId || '',
+                    workspace: av.workspace || '',
+                    title: av.title || '',
+                    isNewConversation: Boolean(av.isNewConversation),
+                    source: 'native_dom',
+                    updatedAtMs: Date.now(),
+                  });
+                }
+              }
+              if (res && res.displayPatch && typeof res.displayPatch === 'object') {
+                if (!latestPatch || (Number(res.displayPatch.updatedAtMs) || 0) >= (Number(latestPatch.updatedAtMs) || 0)) {
+                  latestPatch = res.displayPatch;
+                }
               }
             }
           }
 
-          // 2. Scheme 3 Persistent Pure-CSS Wallpaper (differential push by mtime:size tag)
+          // 2. Scheme 3 Persistent Pure-CSS Wallpaper (differential push by mtime:size tag; probe only when probeDue)
           if (wantNativeWallpaper && wpEngineSrc && wpCss.cssText) {
             let needApply = wcAppliedCssTag.get(wc) !== wpCss.cssTag;
-            if (!needApply) {
+            if (!needApply && probeDue) {
               const aliveRes = await wc
                 .executeJavaScript(
                   'Boolean(window.__agyMonitorWallpaper && window.__agyMonitorWallpaper.version === ' +
@@ -3863,10 +4178,10 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
             wcOwnedWallpaper.delete(wc);
           }
 
-          // 3. Persistent Host UI Chinese Localization (differential push by mtime:size tag)
+          // 3. Persistent Host UI Chinese Localization (differential push by mtime:size tag; probe only when probeDue)
           if (wantHostI18n && hostI18n.src) {
             let needI18nApply = wcAppliedI18nTag.get(wc) !== hostI18n.tag;
-            if (!needI18nApply) {
+            if (!needI18nApply && probeDue) {
               const i18nAlive = await wc
                 .executeJavaScript(
                   'Boolean(window.__agyHostI18nApplied && window.__agyMonitorHostI18n && window.__agyMonitorHostI18n.version === ' +
@@ -3902,6 +4217,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
             wcAppliedI18nTag.delete(wc);
             wcOwnedI18n.delete(wc);
           }
+          if (probeDue) wcLastProbeAt.set(wc, nowLoop);
         } catch {}
       }
 
@@ -3911,6 +4227,8 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
           showCacheHit: latestPatch.showCacheHit !== false,
           showModel: latestPatch.showModel !== false,
           showContext: latestPatch.showContext !== false,
+          showQuota: latestPatch.showQuota !== false,
+          showOverviewCard: latestPatch.showOverviewCard !== false,
           updatedAtMs: Number(latestPatch.updatedAtMs) || Date.now(),
         });
       }
@@ -3954,6 +4272,10 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
     if (!wc || trackedContents.has(wc)) return;
     trackedContents.add(wc);
     const onLoad = () => {
+      wcHudMounted.delete(wc);
+      wcHudGuideMtime.delete(wc);
+      wcLastHudSig.delete(wc);
+      wcLastProbeAt.delete(wc);
       wcAppliedCssTag.delete(wc);
       wcAppliedI18nTag.delete(wc);
       if (isHubWebContents(wc)) {
@@ -3965,6 +4287,10 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
       wc.on('did-navigate-in-page', onLoad);
       wc.once('destroyed', () => {
         trackedContents.delete(wc);
+        wcHudMounted.delete(wc);
+        wcHudGuideMtime.delete(wc);
+        wcLastHudSig.delete(wc);
+        wcLastProbeAt.delete(wc);
         wcAppliedCssTag.delete(wc);
         wcOwnedWallpaper.delete(wc);
         wcAppliedI18nTag.delete(wc);
@@ -4026,7 +4352,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
       } catch {}
       const timer = setInterval(() => {
         void syncAllContents(false);
-      }, 2500);
+      }, 5000);
       if (typeof timer.unref === 'function') timer.unref();
     }).catch(() => {});
   }

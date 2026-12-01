@@ -2455,10 +2455,10 @@ export function createThemeStudio({
     backdropPollTicks += 1;
     const themePanel = document.getElementById("panelTheme");
     const onThemeTab = Boolean(themePanel && !themePanel.hidden);
-    if (onThemeTab || backdropPollTicks % 5 === 0) {
+    if (onThemeTab || backdropPollTicks % 6 === 0) {
       void refreshBackdropStatus();
     }
-  }, 3000);
+  }, 5000);
   if (typeof backdropPollTimer?.unref === "function") {
     backdropPollTimer.unref();
   }

@@ -848,3 +848,67 @@ test('readConvDbStepTelemetry streams gen_metadata via .iterate() on needsFullGe
   assert.equal(res.get(7)?.upstreamModel, 'gemini-4-hydrogen-iter');
   assert.equal(res.get(7)?.requestedModelLabel, 'Gemini 4 Hydrogen');
 });
+
+test('CPU/RAM perf optimizations: idle scanOnce skips scan_meta writes & computeDbEtag, and lightHudOnly skips full step_ledger GROUP BY', async (t) => {
+  const { root, brainDir, cacheDbPath } = createWorkerFixture(t);
+  const paths = resolvePaths({
+    pluginRoot: path.join(root, 'plugin'),
+    appDataDir: root,
+    geminiConfigDir: path.join(root, 'cfg'),
+  });
+  paths.telemetryCacheDb = cacheDbPath;
+  const storage = createStorage(paths);
+  const convId = 'conv-perf-idle-01';
+  writeConvLines(
+    brainDir,
+    convId,
+    `${JSON.stringify({
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: new Date(Date.now() - 60_000).toISOString(),
+      model: 'gemini-4-neon',
+      input_tokens: 4000,
+      cache_read_tokens: 16000,
+      output_tokens: 600,
+    })}\n`,
+  );
+
+  const first = await scanOnce(brainDir, cacheDbPath);
+  assert.equal(first.updatedFiles, 1);
+  assert.equal(first.etagChanged, true);
+
+  const dbCheck1 = new DatabaseSync(cacheDbPath, { readOnly: true });
+  const lastScanBefore = dbCheck1.prepare(`SELECT value FROM scan_meta WHERE key = 'last_scan_ms'`).get()?.value;
+  dbCheck1.close();
+  assert.ok(lastScanBefore, 'initial scan should record last_scan_ms');
+
+  await new Promise((r) => setTimeout(r, 25));
+  const idle = await scanOnce(brainDir, cacheDbPath);
+  assert.equal(idle.updatedFiles, 0);
+  assert.equal(idle.etagChanged, false);
+  assert.equal(idle.etag, first.etag);
+
+  const dbCheck2 = new DatabaseSync(cacheDbPath, { readOnly: true });
+  const lastScanAfter = dbCheck2.prepare(`SELECT value FROM scan_meta WHERE key = 'last_scan_ms'`).get()?.value;
+  dbCheck2.close();
+  assert.equal(lastScanAfter, lastScanBefore, 'idle scan must not write scan_meta or trigger WAL churn');
+
+  const fullSnap = await queryTelemetrySnapshot(cacheDbPath, storage, paths, {
+    convId,
+    isExplicitConvId: true,
+    scope: 'current',
+    range: '30d',
+  });
+  const lightSnap = await queryTelemetrySnapshot(cacheDbPath, storage, paths, {
+    convId,
+    isExplicitConvId: true,
+    scope: 'current',
+    range: '30d',
+    lightHudOnly: true,
+  });
+  assert.equal(lightSnap.contextPie.totalUsed, fullSnap.contextPie.totalUsed);
+  assert.equal(lightSnap.runtimeTelemetry.cacheHitPct, fullSnap.runtimeTelemetry.cacheHitPct);
+  assert.equal(lightSnap.runtimeTelemetry.upstreamModelId, fullSnap.runtimeTelemetry.upstreamModelId);
+  assert.equal(lightSnap.availableModelsFromLogs.length, 0, 'lightHudOnly skips full step_ledger model scan');
+  assert.equal(lightSnap.tokenUsage.models.length, 0, 'lightHudOnly skips full step_ledger usage GROUP BY');
+});

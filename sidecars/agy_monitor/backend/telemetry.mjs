@@ -183,9 +183,29 @@ function openReadOnlyCacheDb(cacheDbPath) {
 }
 
 const rulesTokenCache = new Map();
+const schemaHasUpstreamCache = new Map();
 
 export function clearTelemetryTransientCaches() {
   rulesTokenCache.clear();
+  schemaHasUpstreamCache.clear();
+}
+
+function dbHasUpstreamModelCols(db, cacheDbPath) {
+  if (cacheDbPath && schemaHasUpstreamCache.has(cacheDbPath)) {
+    return schemaHasUpstreamCache.get(cacheDbPath);
+  }
+  const latestCols = new Set(
+    db
+      .prepare(`PRAGMA table_info(conv_latest_metrics)`)
+      .all()
+      .map((c) => String(c.name || '').toLowerCase())
+  );
+  const has = latestCols.has('latest_upstream_model');
+  if (cacheDbPath && has) {
+    if (schemaHasUpstreamCache.size > 16) schemaHasUpstreamCache.clear();
+    schemaHasUpstreamCache.set(cacheDbPath, true);
+  }
+  return has;
 }
 
 async function readRulesAddonTokens(paths) {
@@ -226,6 +246,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
   const prefs = (await storage?.getPrefs?.()) || {};
   const rulesAddonTokens = await readRulesAddonTokens(paths);
 
+  const lightHudOnly = Boolean(opts.lightHudOnly);
   const scope = opts.scope === 'current' ? 'current' : 'global';
   const range = ['today', '7d', '30d'].includes(opts.range) ? opts.range : '30d';
   const windowCap = Number(opts.windowCap) || Number(prefs.windowCap) || 512000;
@@ -282,13 +303,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
           }
         }
 
-        const latestCols = new Set(
-          db
-            .prepare(`PRAGMA table_info(conv_latest_metrics)`)
-            .all()
-            .map((c) => String(c.name || '').toLowerCase())
-        );
-        const hasUpstreamModelCols = latestCols.has('latest_upstream_model');
+        const hasUpstreamModelCols = dbHasUpstreamModelCols(db, cacheDbPath);
         const latestModelSelect = hasUpstreamModelCols
           ? `latest_model, latest_upstream_model, latest_requested_model, latest_requested_label`
           : `latest_model, NULL AS latest_upstream_model, NULL AS latest_requested_model, NULL AS latest_requested_label`;
@@ -339,68 +354,70 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
             .get();
         }
 
-        availableModelsFromLogs = db
-          .prepare(
-            `SELECT TRIM(model) AS model, MAX(created_at_ms) AS lastSeen, COUNT(*) AS calls
-             FROM step_ledger
-             WHERE model IS NOT NULL AND TRIM(model) != ''
-             GROUP BY TRIM(model)
-             ORDER BY lastSeen DESC`
-          )
-          .all()
-          .map((r) => ({ id: r.model, calls: r.calls, lastSeenMs: r.lastSeen }));
-
-        const sinceMs = getRangeStartMs(range, nowMs);
-        const usageSql =
-          scope === 'current' && targetConvId
-            ? `SELECT COALESCE(NULLIF(TRIM(model), ''), '__unrecorded__') AS modelKey,
-                      SUM(input_tokens) AS uncachedInput,
-                      SUM(cache_read_tokens) AS cacheRead,
-                      SUM(output_tokens) AS output
+        if (!lightHudOnly) {
+          availableModelsFromLogs = db
+            .prepare(
+              `SELECT TRIM(model) AS model, MAX(created_at_ms) AS lastSeen, COUNT(*) AS calls
                FROM step_ledger
-               WHERE step_type = 'PLANNER_RESPONSE'
-                 AND conv_id = ?
-                 AND created_at_ms >= ?
-               GROUP BY modelKey`
-            : `SELECT COALESCE(NULLIF(TRIM(model), ''), '__unrecorded__') AS modelKey,
-                      SUM(input_tokens) AS uncachedInput,
-                      SUM(cache_read_tokens) AS cacheRead,
-                      SUM(output_tokens) AS output
-               FROM step_ledger
-               WHERE step_type = 'PLANNER_RESPONSE'
-                 AND created_at_ms >= ?
-               GROUP BY modelKey`;
+               WHERE model IS NOT NULL AND TRIM(model) != ''
+               GROUP BY TRIM(model)
+               ORDER BY lastSeen DESC`
+            )
+            .all()
+            .map((r) => ({ id: r.model, calls: r.calls, lastSeenMs: r.lastSeen }));
 
-        const usageRows =
-          scope === 'current' && targetConvId
-            ? db.prepare(usageSql).all(targetConvId, sinceMs)
-            : db.prepare(usageSql).all(sinceMs);
+          const sinceMs = getRangeStartMs(range, nowMs);
+          const usageSql =
+            scope === 'current' && targetConvId
+              ? `SELECT COALESCE(NULLIF(TRIM(model), ''), '__unrecorded__') AS modelKey,
+                        SUM(input_tokens) AS uncachedInput,
+                        SUM(cache_read_tokens) AS cacheRead,
+                        SUM(output_tokens) AS output
+                 FROM step_ledger
+                 WHERE step_type = 'PLANNER_RESPONSE'
+                   AND conv_id = ?
+                   AND created_at_ms >= ?
+                 GROUP BY modelKey`
+              : `SELECT COALESCE(NULLIF(TRIM(model), ''), '__unrecorded__') AS modelKey,
+                        SUM(input_tokens) AS uncachedInput,
+                        SUM(cache_read_tokens) AS cacheRead,
+                        SUM(output_tokens) AS output
+                 FROM step_ledger
+                 WHERE step_type = 'PLANNER_RESPONSE'
+                   AND created_at_ms >= ?
+                 GROUP BY modelKey`;
 
-        tokenModels = usageRows
-          .map((r) => {
-            const modelName = r.modelKey;
-            const isUnrecorded = modelName === '__unrecorded__';
-            const uncachedInput = Number(r.uncachedInput || 0);
-            const cacheRead = Number(r.cacheRead || 0);
-            const output = Number(r.output || 0);
-            const totalTokens = uncachedInput + cacheRead + output;
-            const totalIn = uncachedInput + cacheRead;
-            const cacheHitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 100) : 0;
-            const estimatedCostUsd = isUnrecorded
-              ? null
-              : estimateModelCostUsd(modelName, uncachedInput, cacheRead, output);
-            return {
-              model: modelName,
-              totalTokens,
-              estimatedCostUsd,
-              isUnpriced: isUnrecorded,
-              uncachedInput,
-              cacheRead,
-              output,
-              cacheHitPct,
-            };
-          })
-          .sort((a, b) => b.totalTokens - a.totalTokens);
+          const usageRows =
+            scope === 'current' && targetConvId
+              ? db.prepare(usageSql).all(targetConvId, sinceMs)
+              : db.prepare(usageSql).all(sinceMs);
+
+          tokenModels = usageRows
+            .map((r) => {
+              const modelName = r.modelKey;
+              const isUnrecorded = modelName === '__unrecorded__';
+              const uncachedInput = Number(r.uncachedInput || 0);
+              const cacheRead = Number(r.cacheRead || 0);
+              const output = Number(r.output || 0);
+              const totalTokens = uncachedInput + cacheRead + output;
+              const totalIn = uncachedInput + cacheRead;
+              const cacheHitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 100) : 0;
+              const estimatedCostUsd = isUnrecorded
+                ? null
+                : estimateModelCostUsd(modelName, uncachedInput, cacheRead, output);
+              return {
+                model: modelName,
+                totalTokens,
+                estimatedCostUsd,
+                isUnpriced: isUnrecorded,
+                uncachedInput,
+                cacheRead,
+                output,
+                cacheHitPct,
+              };
+            })
+            .sort((a, b) => b.totalTokens - a.totalTokens);
+        }
       } catch {
         // Transient SQLITE_BUSY or schema initialization race: degrade gracefully to empty telemetry
       }
@@ -586,13 +603,7 @@ export function queryBatchConvHudMetrics(cacheDbPath, sessions = [], windowCap =
   const byId = new Map();
   if (db) {
     try {
-      const latestCols = new Set(
-        db
-          .prepare(`PRAGMA table_info(conv_latest_metrics)`)
-          .all()
-          .map((c) => String(c.name || '').toLowerCase())
-      );
-      const upstreamSelect = latestCols.has('latest_upstream_model')
+      const upstreamSelect = dbHasUpstreamModelCols(db, cacheDbPath)
         ? 'latest_upstream_model'
         : 'NULL AS latest_upstream_model';
       const ids = top.map((s) => String(s.id));

@@ -394,18 +394,44 @@ export function sanitizePublicMasteryConfig(cfg) {
 }
 
 const TRANSIENT_FS_READ_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENFILE']);
+const JSON_READ_CACHE = new Map();
+const MAX_JSON_READ_CACHE_ENTRIES = 32;
 
 async function readJsonSafe(filePath, { throwOnIoError = false } = {}) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
+      let stamp = '';
+      try {
+        const st = await fs.stat(filePath, { bigint: true });
+        stamp = `${st.ino}:${st.mtimeNs}:${st.size}`;
+        const cached = JSON_READ_CACHE.get(filePath);
+        if (cached && cached.stamp === stamp) {
+          return { exists: true, data: structuredClone(cached.data) };
+        }
+      } catch (statErr) {
+        if (statErr?.code === 'ENOENT') {
+          JSON_READ_CACHE.delete(filePath);
+          return { exists: false, data: null };
+        }
+      }
       const raw = await fs.readFile(filePath, 'utf8');
       try {
-        return { exists: true, data: JSON.parse(raw) };
+        const parsed = JSON.parse(raw);
+        if (stamp) {
+          if (JSON_READ_CACHE.size >= MAX_JSON_READ_CACHE_ENTRIES) {
+            JSON_READ_CACHE.clear();
+          }
+          JSON_READ_CACHE.set(filePath, { stamp, data: parsed });
+          return { exists: true, data: structuredClone(parsed) };
+        }
+        return { exists: true, data: parsed };
       } catch (parseErr) {
+        JSON_READ_CACHE.delete(filePath);
         return { exists: true, data: null, parseError: parseErr };
       }
     } catch (err) {
       if (err?.code === 'ENOENT') {
+        JSON_READ_CACHE.delete(filePath);
         return { exists: false, data: null };
       }
       if (TRANSIENT_FS_READ_CODES.has(err?.code) && attempt < 3) {

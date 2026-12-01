@@ -24,7 +24,7 @@
     ]
   },
   "agy-session-handoff": {
-    "enabled": false,
+    "enabled": true,
     "PreInvocation": [
       {
         "type": "command",

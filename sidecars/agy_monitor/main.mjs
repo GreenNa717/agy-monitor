@@ -625,19 +625,42 @@ function extractCompactQuota(summary) {
   return out;
 }
 
+const pinnedBubbleSessionCache = new Map();
+
 async function readPinnedBubbleSessionIds(paths) {
   if (!paths?.pluginDataDir) return [];
+  const cfgPath = path.join(paths.pluginDataDir, 'pet_config.json');
+  const now = Date.now();
+  const cached = pinnedBubbleSessionCache.get(cfgPath);
+  if (cached && cached.missing && now - cached.checkedAtMs < 5000) {
+    return [];
+  }
   try {
-    const raw = (await fs.readFile(path.join(paths.pluginDataDir, 'pet_config.json'), 'utf8')).replace(/^\uFEFF/, '');
+    const st = await fs.stat(cfgPath, { bigint: true });
+    const stamp = `${st.ino}:${st.mtimeNs}:${st.size}`;
+    if (cached && !cached.missing && cached.stamp === stamp) {
+      return cached.ids;
+    }
+    const raw = (await fs.readFile(cfgPath, 'utf8')).replace(/^\uFEFF/, '');
     const doc = JSON.parse(raw);
     const tpl = typeof doc?.bubbleTemplate === 'string' ? doc.bubbleTemplate : '';
-    if (!tpl) return [];
-    const ids = new Set();
-    for (const m of tpl.matchAll(/\{(?:schedule|content):([a-zA-Z0-9_-]{6,64})\}/gi)) {
-      if (m[1]) ids.add(m[1]);
+    const ids = [];
+    if (tpl) {
+      const seen = new Set();
+      for (const m of tpl.matchAll(/\{(?:schedule|content):([a-zA-Z0-9_-]{6,64})\}/gi)) {
+        if (m[1] && !seen.has(m[1])) {
+          seen.add(m[1]);
+          ids.push(m[1]);
+          if (ids.length >= 8) break;
+        }
+      }
     }
-    return [...ids].slice(0, 8);
+    if (pinnedBubbleSessionCache.size > 16) pinnedBubbleSessionCache.clear();
+    pinnedBubbleSessionCache.set(cfgPath, { missing: false, stamp, ids, checkedAtMs: now });
+    return ids;
   } catch {
+    if (pinnedBubbleSessionCache.size > 16) pinnedBubbleSessionCache.clear();
+    pinnedBubbleSessionCache.set(cfgPath, { missing: true, stamp: '', ids: [], checkedAtMs: now });
     return [];
   }
 }
@@ -1015,6 +1038,7 @@ export function createHudTelemetryPublisher(
         topLevelConvIds: topLevelConvIds.length > 0 ? topLevelConvIds : undefined,
         scope: 'current',
         range: '30d',
+        lightHudOnly: true,
       });
       await writePayload(telemetry, {
         sessionsHudList,
@@ -4011,7 +4035,7 @@ export async function startSidecarServer({
   if (!skipWorker && paths.pluginDataDir) {
     try {
       activeViewWatcher = fsSync.watch(paths.pluginDataDir, (_evt, filename) => {
-        if (!filename || String(filename).toLowerCase() === 'hud_active_view.json') {
+        if (filename && String(filename).toLowerCase() === 'hud_active_view.json') {
           clearTimeout(activeViewTimer);
           activeViewTimer = setTimeout(() => {
             void hudPublisher.refreshFromDb();

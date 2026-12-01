@@ -46,6 +46,7 @@ function normalizeHudDisplayConfig(raw) {
     showModel: src.showModel !== false,
     showContext: src.showContext !== false,
     showQuota: src.showQuota !== false,
+    showOverviewCard: src.showOverviewCard !== false,
     updatedAtMs: Number.isFinite(Number(src.updatedAtMs)) ? Number(src.updatedAtMs) : 0,
   };
 }
@@ -1430,27 +1431,67 @@ export function createCdpThemeBridge(
     }
   };
 
+  let cachedGuardPrefsStamp = '';
+  let cachedGuardBlocked = false;
+  let cachedGuardThemesStamp = '';
+  let cachedGuardUiaMode = false;
+
   const readDiskHostInjectGuard = () => {
-    let blocked = false;
-    let uiaMode = false;
+    let blocked = cachedGuardBlocked;
+    let uiaMode = cachedGuardUiaMode;
     try {
-      if (paths?.userPrefsFile && fs.existsSync(paths.userPrefsFile)) {
-        const p = JSON.parse(fs.readFileSync(paths.userPrefsFile, 'utf8'));
-        if (typeof p?.antiBanLevel === 'string' && p.antiBanLevel.trim()) {
-          const lvl = p.antiBanLevel.trim().toLowerCase();
-          blocked = lvl === 'medium' || lvl === 'med' || lvl === 'balanced' || lvl === 'strict' || lvl === 'all' || lvl === 'max' || lvl === 'full';
-        } else if (typeof p?.antiBanMode === 'boolean') {
-          blocked = p.antiBanMode === true;
+      if (paths?.userPrefsFile) {
+        let st = null;
+        try {
+          st = fs.statSync(paths.userPrefsFile, { bigint: true });
+        } catch {
+          st = null;
+        }
+        if (!st) {
+          cachedGuardPrefsStamp = '';
+          cachedGuardBlocked = false;
+          blocked = false;
+        } else {
+          const stamp = `${st.ino}:${st.mtimeNs}:${st.size}`;
+          if (stamp !== cachedGuardPrefsStamp) {
+            const p = JSON.parse(fs.readFileSync(paths.userPrefsFile, 'utf8'));
+            let nextBlocked = false;
+            if (typeof p?.antiBanLevel === 'string' && p.antiBanLevel.trim()) {
+              const lvl = p.antiBanLevel.trim().toLowerCase();
+              nextBlocked = lvl === 'medium' || lvl === 'med' || lvl === 'balanced' || lvl === 'strict' || lvl === 'all' || lvl === 'max' || lvl === 'full';
+            } else if (typeof p?.antiBanMode === 'boolean') {
+              nextBlocked = p.antiBanMode === true;
+            }
+            cachedGuardPrefsStamp = stamp;
+            cachedGuardBlocked = nextBlocked;
+            blocked = nextBlocked;
+          }
         }
       }
     } catch {
       // Ignore transient disk read errors
     }
     try {
-      if (paths?.themesFile && fs.existsSync(paths.themesFile)) {
-        const t = JSON.parse(fs.readFileSync(paths.themesFile, 'utf8'));
-        if (t && (t.hudInjectionMode === 'uia' || t.hudEnabled === false)) {
-          uiaMode = true;
+      if (paths?.themesFile) {
+        let st = null;
+        try {
+          st = fs.statSync(paths.themesFile, { bigint: true });
+        } catch {
+          st = null;
+        }
+        if (!st) {
+          cachedGuardThemesStamp = '';
+          cachedGuardUiaMode = false;
+          uiaMode = false;
+        } else {
+          const stamp = `${st.ino}:${st.mtimeNs}:${st.size}`;
+          if (stamp !== cachedGuardThemesStamp) {
+            const t = JSON.parse(fs.readFileSync(paths.themesFile, 'utf8'));
+            const nextUia = Boolean(t && (t.hudInjectionMode === 'uia' || t.hudEnabled === false));
+            cachedGuardThemesStamp = stamp;
+            cachedGuardUiaMode = nextUia;
+            uiaMode = nextUia;
+          }
         }
       }
     } catch {
@@ -1459,9 +1500,9 @@ export function createCdpThemeBridge(
     return { blocked, uiaMode };
   };
 
-  const wantDomHudFor = (themes = latestThemes) => {
+  const wantDomHudFor = (themes = latestThemes, preReadGuard = null) => {
     if (!themes || themes.hudEnabled === false || themes.hudInjectionMode === 'uia') return false;
-    const guard = readDiskHostInjectGuard();
+    const guard = preReadGuard || readDiskHostInjectGuard();
     if (guard.blocked || guard.uiaMode) return false;
     return true;
   };
@@ -1619,7 +1660,7 @@ export function createCdpThemeBridge(
             }
           })();
         }
-      }, 2200);
+      }, 4000);
       if (typeof retryTimer.unref === 'function') retryTimer.unref();
     } else if ((!wantCdp || !canControlHost()) && retryTimer) {
       clearInterval(retryTimer);
@@ -1651,11 +1692,11 @@ export function createCdpThemeBridge(
           })();
           return;
         }
-        const wantHud = wantDomHudFor(latestThemes);
+        const wantHud = wantDomHudFor(latestThemes, guard);
         if (wantHud && (latestThemes?.hostThemeMode === 'cdp' || !isNativeMainProcessAlive())) {
           void syncHudAll();
         }
-      }, 900);
+      }, 1800);
       if (typeof hudTickTimer.unref === 'function') hudTickTimer.unref();
     } else if ((!wantCdp || !canControlHost()) && hudTickTimer) {
       clearInterval(hudTickTimer);

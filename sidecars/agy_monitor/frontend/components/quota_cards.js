@@ -306,11 +306,16 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     }
   }
 
+  let lastQuotaRenderSig = "";
+
   function render() {
     if (!container) return;
     syncCardLayoutClass();
     if (!enabled) {
-      container.innerHTML = "";
+      if (lastQuotaRenderSig !== "disabled") {
+        lastQuotaRenderSig = "disabled";
+        container.innerHTML = "";
+      }
       container.classList.remove("is-loading", "is-stale", "is-unavailable", "is-refreshing");
       return;
     }
@@ -324,9 +329,30 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
         ? activeGroups
         : DEFAULT_GROUPS.map((g) => ({ ...g, description: "", fiveHour: null, weekly: null }));
 
+    const renderSig = [
+      state.phase,
+      state.stale ? 1 : 0,
+      inFlight ? 1 : 0,
+      groupsToRender
+        .map((g) => {
+          const b5 = g.fiveHour;
+          const bw = g.weekly;
+          return [
+            g.key || "",
+            g.label || g.displayName || "",
+            b5 ? `${b5.remainingPct ?? ""}:${b5.isFull ? 1 : 0}:${formatResetCountdown(b5.resetTimeMs, nowMs, tr).short}` : "",
+            bw ? `${bw.remainingPct ?? ""}:${bw.isFull ? 1 : 0}:${formatResetCountdown(bw.resetTimeMs, nowMs, tr).short}` : "",
+          ].join("~");
+        })
+        .join("|"),
+    ].join("#");
+
     container.classList.toggle("is-loading", state.phase === "loading" || inFlight);
     container.classList.toggle("is-stale", Boolean(state.stale));
     container.classList.toggle("is-unavailable", state.phase === "unavailable");
+
+    if (renderSig === lastQuotaRenderSig) return;
+    lastQuotaRenderSig = renderSig;
 
     container.innerHTML = "";
 

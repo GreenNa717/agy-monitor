@@ -459,7 +459,9 @@ async function runStdioServer() {
     try {
       if (!fs.existsSync(dir)) return;
       watcher = fs.watch(dir, { persistent: false }, (_evt, filename) => {
-        if (!filename || String(filename).toLowerCase().includes(base) || String(filename).toLowerCase().includes('user_prefs')) {
+        if (!filename) return;
+        const lower = String(filename).toLowerCase();
+        if (lower === base || lower.startsWith('user_prefs')) {
           scheduleCheck();
         }
       });
@@ -472,15 +474,24 @@ async function runStdioServer() {
     }
   };
 
+  let pollTicks = 0;
   const startWatching = () => {
     if (closed || initialized) return;
     initialized = true;
     lastToolKey = computeActiveToolKey(readBoostConfigSync(paths.userPrefsFile));
     tryAttachWatcher();
-    // Lightweight unref'd fallback poll handles pre-existing missing dirs & network/atomic rename edge cases.
+    // Lightweight unref'd fallback poll: every 1.5s only while watcher is missing (e.g. dir not yet created);
+    // once fs.watch is active, only run a stat-cached safety check every 10.5s (7 ticks).
     pollTimer = setInterval(() => {
-      if (!watcher) tryAttachWatcher();
-      notifyIfBoostChanged();
+      pollTicks += 1;
+      if (!watcher) {
+        tryAttachWatcher();
+        notifyIfBoostChanged();
+        return;
+      }
+      if (pollTicks % 7 === 0) {
+        notifyIfBoostChanged();
+      }
     }, 1500);
     pollTimer.unref?.();
   };

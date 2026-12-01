@@ -10530,6 +10530,51 @@ body.host-css-shared .other-card {
   flex-shrink: 0;
 }
 
+.boost-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.boost-group + .boost-group {
+  margin-top: 8px;
+}
+
+.boost-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.boost-group-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.boost-group-badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+
+.boost-group-badge.is-rec {
+  color: var(--accent-teal);
+  background: color-mix(in srgb, var(--accent-teal) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-teal) 32%, transparent);
+}
+
+.boost-group-badge.is-opt {
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
+  border: 1px solid var(--border-subtle);
+}
+
 .boost-list {
   display: flex;
   flex-direction: column;

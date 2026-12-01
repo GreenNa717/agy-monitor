@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { syncPluginToConfig } from './sync_to_plugins.mjs';
 import { atomicWriteJson, resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
 import { createStorage } from '../sidecars/agy_monitor/backend/storage.mjs';
+import { syncBoostHooks, syncBoostRules } from '../sidecars/agy_monitor/backend/config_sync.mjs';
 import { ensureBackdropAssets } from '../sidecars/agy_monitor/backend/backdrop_manager.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -96,11 +97,17 @@ export async function installPlugin({
     themes: fs.existsSync(paths.themesFile),
     mastery: fs.existsSync(paths.masteryConfigFile),
   };
-  await Promise.all([
+  const [seededPrefs] = await Promise.all([
     storage.getPrefs(),
     storage.getThemes(),
     storage.getMasteryConfig(),
   ]);
+  if (!existedBefore.prefs && seededPrefs?.boost) {
+    await Promise.all([
+      syncBoostRules(paths, seededPrefs.boost).catch(() => {}),
+      syncBoostHooks(paths, seededPrefs.boost).catch(() => {}),
+    ]);
+  }
   const seeded = Object.entries(existedBefore)
     .filter(([, existed]) => !existed)
     .map(([k]) => k);

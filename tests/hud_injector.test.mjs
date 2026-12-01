@@ -1379,3 +1379,42 @@ test('sidebar project last-active age badge: aggregates unarchived workspace tim
   assert.match(rendererSrc, /cleanupProjectAgoBadges/);
   assert.match(buildMainHookScript(), /projectLastActive:/, 'main hook must forward projectLastActive into HUD payload');
 });
+
+test('Overview Telemetry Card: unified renderer mounts cleanly in [data-testid="overview-panel"], supports showOverviewCard toggle & quota privacy', async () => {
+  const { buildHudMountExpr } = await import('../sidecars/agy_monitor/backend/cdp_theme_bridge.mjs');
+  const rendererSrc = buildNativeHudRendererScript();
+  assert.doesNotThrow(() => new Function(rendererSrc), 'renderer script with overview card must compile cleanly');
+  assert.match(rendererSrc, /OVERVIEW_ID = 'agy-monitor-overview-card'/);
+  assert.match(rendererSrc, /\[data-testid="overview-panel"\]/);
+  assert.match(rendererSrc, /\[data-testid\^="overview-panel-row-"\]/);
+  assert.match(rendererSrc, /data-key="showOverviewCard"/);
+  assert.match(rendererSrc, /ensureOverviewDocked/);
+  assert.match(rendererSrc, /renderOverviewCard/);
+  assert.match(rendererSrc, /overviewHost\.parentNode\.removeChild\(overviewHost\)/);
+
+  const mainHookSrc = buildMainHookScript();
+  assert.doesNotThrow(() => new Function(mainHookSrc), 'main hook script must compile cleanly');
+  assert.match(mainHookSrc, /showOverviewCard:\s*true/);
+  assert.match(mainHookSrc, /#agy-monitor-overview-card/);
+
+  // Verify CDP payload builder normalizes showOverviewCard (default true, explicit false respected)
+  const exprDefault = buildHudMountExpr({ percent: 28, tokPerSec: 66.3, cacheHitPct: 99, upstreamModelId: 'gemini-4-neon' }, '#5b8cff', {});
+  assert.match(exprDefault, /"showOverviewCard":true/);
+  const exprOff = buildHudMountExpr({ percent: 28 }, '#5b8cff', { showOverviewCard: false });
+  assert.match(exprOff, /"showOverviewCard":false/);
+});
+
+test('CPU/RAM perf optimizations: main hook uses delta IPC without resending rendererSrc, persists all 6 display flags, and renderer skips unchanged DOM renders', () => {
+  const mainHookSrc = buildMainHookScript();
+  assert.match(mainHookSrc, /wcHudMounted\s*=\s*new WeakMap\(\)/);
+  assert.match(mainHookSrc, /wcLastHudSig\s*=\s*new WeakMap\(\)/);
+  assert.match(mainHookSrc, /needsMount:\s*true/, 'delta IPC path must detect unmounted window and fall back to full mount');
+  assert.match(mainHookSrc, /showQuota:\s*latestPatch\.showQuota !== false/);
+  assert.match(mainHookSrc, /showOverviewCard:\s*latestPatch\.showOverviewCard !== false/);
+  assert.match(mainHookSrc, /},\s*5000\);/, 'main hook fallback timer should run at 5000ms cadence');
+
+  const rendererSrc = buildNativeHudRendererScript();
+  assert.match(rendererSrc, /lastRenderSig/, 'renderer must dirty-check renderSig before touching DOM');
+  assert.match(rendererSrc, /STREAM_SKIP_TAGS/, 'MutationObserver must ignore streaming inline/code tags');
+  assert.match(rendererSrc, /if\s*\(document\.hidden\)\s*return;/, 'self-heal timer and observer must pause when hidden');
+});

@@ -14,15 +14,24 @@
  */
 
 export const BOOST_ITEMS = Object.freeze([
+  // ── 建议开启（默认开启 · 按实际作用降序）──
   Object.freeze({
-    key: "batchOps",
-    title: "打包合并做",
-    shortDesc: "批量搜代码、改文件并顺手跑测试",
+    key: "sessionHandoff",
+    tier: "recommended",
+    defaultEnabled: true,
+    title: "跨窗接力",
+    shortDesc: "发言带会话 ID 自动拉清洗摘要，换窗不断记忆",
     intro:
-      "启用后为 AI 提供批量搜索、多文件原子编辑与并发检查工具。AI 一次调用就能同时查多处代码、改多个文件并顺手校验，减少来回轮次，更快更省额度。",
+      "启用后提供 boost_read_session 工具与本地识别钩子：新对话提到历史会话 ID 自动拉取保活锚点与去噪摘要，换新窗秒接盘不卡顿、防幻觉。",
+    imageAssetId: "handoff-benchmark",
+    imageAlt: "跨窗接力三方实测对比：单次接力额度省 81.1%（5.3 倍）、上下文轻 5.5 倍、耗时减半且 12 天全史覆盖 ~90%",
+    imageCaption: "实测对比（56.4MB / 391 轮主会话）：耗时减半、接力额度省 81.1%（5.3×）、上下文轻 5.5×，点击可放大",
+    runtimeMode: "sessionHandoff",
   }),
   Object.freeze({
     key: "ttftBoost",
+    tier: "recommended",
+    defaultEnabled: true,
     title: "首字优化",
     shortDesc: "图压 WebP、视频降帧压体积，减首字卡顿",
     intro:
@@ -32,7 +41,47 @@ export const BOOST_ITEMS = Object.freeze([
     imageCaption: "实测对比（同模型 4 张 2560×1600 截图）：带图平均首字 9.76s → 5.65s（-42.1%），点击可放大",
   }),
   Object.freeze({
+    key: "batchOps",
+    tier: "recommended",
+    defaultEnabled: true,
+    title: "打包合并做",
+    shortDesc: "批量搜代码、看大纲、改文件并顺手跑测",
+    intro:
+      "启用后为 AI 提供批量搜索、文件结构大纲定位、多文件原子编辑与并发检查工具。一次调用查多处代码、改多个文件并顺手校验，少起 shell 少走轮次。",
+  }),
+  Object.freeze({
+    key: "nativeFastIo",
+    tier: "recommended",
+    defaultEnabled: true,
+    title: "原生少回合",
+    shortDesc: "先定位再精读、子代理自动降档，少走回合",
+    intro:
+      "零 MCP、零 Hook 纯规则提速：引导 AI 大文件先定位行号再精读、广域调研子代理显式降档 flash、合并邻近修改并直给结论，减少卡顿与上下文膨胀。",
+  }),
+  Object.freeze({
+    key: "codeDiscipline",
+    tier: "recommended",
+    defaultEnabled: true,
+    title: "工程纪律",
+    shortDesc: "先读后改、跑测交差，杜绝过度防御写废话",
+    intro:
+      "纯规则开关（零 MCP、零审查开销）：强制 AI 改代码前先读源码、改完拿实测输出交差，同时抑制盲目兜底、多余校验与过度设计，少返工更省额度。",
+  }),
+  // ── 按需开启（默认关闭 · 按实际作用降序）──
+  Object.freeze({
+    key: "dangerGuard",
+    tier: "optional",
+    defaultEnabled: false,
+    title: "防误删护栏",
+    shortDesc: "本地秒级拦截高危删库强推与密钥泄露命令",
+    intro:
+      "纯本地 PreToolUse 钩子，零 Token 消耗、零云端延迟：执行命令前毫秒级拦截 rm -rf 误删、git reset --hard、强推分支及敏感密钥外传等不可逆操作。",
+    runtimeMode: "dangerGuard",
+  }),
+  Object.freeze({
     key: "auditSaver",
+    tier: "optional",
+    defaultEnabled: false,
     title: "防审省额度",
     shortDesc: "顺应白名单减少误审，监测隐性消耗",
     intro:
@@ -41,44 +90,13 @@ export const BOOST_ITEMS = Object.freeze([
   }),
   Object.freeze({
     key: "quotaAutoResume",
+    tier: "optional",
+    defaultEnabled: false,
     title: "额度重置续跑",
     shortDesc: "撞墙暂停后等额度恢复自动唤醒续跑",
     intro:
       "单账号跑长任务撞 5h/周额度上限暂停后，静默盯着重置倒计时；窗口一恢复且确认有余量，自动唤醒原会话继续干活。仅读本地状态与官方配额，零切号零封号风险。",
     runtimeMode: "quotaResume",
-  }),
-  Object.freeze({
-    key: "codeDiscipline",
-    title: "工程纪律",
-    shortDesc: "先读后改、跑测交差，杜绝过度防御写废话",
-    intro:
-      "纯规则开关（零 MCP、零审查开销）：强制 AI 改代码前先读源码、改完拿实测输出交差，同时抑制盲目兜底、多余校验与过度设计，少返工更省额度。",
-  }),
-  Object.freeze({
-    key: "nativeFastIo",
-    title: "原生少回合",
-    shortDesc: "纯规则优化原生读查习惯，少走回合少等审",
-    intro:
-      "零 MCP、零 Hook 纯规则提速：引导 AI 并行读查文件、一次看够上下文、合并邻近修改并简短直答，全程走原生白名单工具减少来回回合与审查等待。",
-  }),
-  Object.freeze({
-    key: "dangerGuard",
-    title: "防误删护栏",
-    shortDesc: "本地秒级拦截高危删库强推与密钥泄露命令",
-    intro:
-      "纯本地 PreToolUse 钩子，零 Token 消耗、零云端延迟：执行命令前毫秒级拦截 rm -rf 误删、git reset --hard、强推分支及敏感密钥外传等不可逆操作。",
-    runtimeMode: "dangerGuard",
-  }),
-  Object.freeze({
-    key: "sessionHandoff",
-    title: "跨窗接力",
-    shortDesc: "发言带会话 ID 自动拉清洗摘要，换窗不断记忆",
-    intro:
-      "启用后提供 boost_read_session 工具与本地识别钩子：新对话发言提到历史会话 ID 时自动提醒 AI 拉取去思考、去废分支后的精华摘要，换新窗秒接盘不卡顿。",
-    imageAssetId: "handoff-benchmark",
-    imageAlt: "跨窗接力三方实测对比：单次接力额度省 81.1%（5.3 倍）、上下文轻 5.5 倍、耗时减半且 12 天全史覆盖 ~90%",
-    imageCaption: "实测对比（56.4MB / 391 轮主会话）：耗时减半、接力额度省 81.1%（5.3×）、上下文轻 5.5×，点击可放大",
-    runtimeMode: "sessionHandoff",
   }),
 ]);
 
@@ -92,19 +110,21 @@ const PREFIX_SENSITIVE_BOOST_KEYS = new Set([
   "sessionHandoff",
 ]);
 
-function createDefaultBoostState(fill = false) {
+function createDefaultBoostState(fill) {
   const out = {};
   for (const item of BOOST_ITEMS) {
-    out[item.key] = Boolean(fill);
+    out[item.key] = typeof fill === "boolean" ? fill : Boolean(item.defaultEnabled);
   }
   return out;
 }
 
 function normalizeClientBoost(raw) {
-  const src = raw && typeof raw === "object" ? raw : {};
+  if (!raw || typeof raw !== "object") {
+    return createDefaultBoostState();
+  }
   const out = {};
   for (const item of BOOST_ITEMS) {
-    out[item.key] = src[item.key] === true;
+    out[item.key] = raw[item.key] === true;
   }
   return out;
 }
@@ -160,7 +180,7 @@ export function createBoostHub({ apiFetch, onBoostChange, onToast } = {}) {
   const modalCloseBtn = document.getElementById("boostDetailCloseBtn");
 
   const state = {
-    boost: createDefaultBoostState(false),
+    boost: createDefaultBoostState(),
     busy: false,
     hoveredKey: "",
     modalKey: "",

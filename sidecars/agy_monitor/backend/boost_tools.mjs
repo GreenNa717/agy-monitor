@@ -19,26 +19,34 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-export const BOOST_KEYS = Object.freeze([
-  'batchOps',
+export const RECOMMENDED_BOOST_KEYS = Object.freeze([
+  'sessionHandoff',
   'ttftBoost',
+  'batchOps',
+  'nativeFastIo',
+  'codeDiscipline',
+]);
+
+export const OPTIONAL_BOOST_KEYS = Object.freeze([
+  'dangerGuard',
   'auditSaver',
   'quotaAutoResume',
-  'codeDiscipline',
-  'nativeFastIo',
-  'dangerGuard',
-  'sessionHandoff',
+]);
+
+export const BOOST_KEYS = Object.freeze([
+  ...RECOMMENDED_BOOST_KEYS,
+  ...OPTIONAL_BOOST_KEYS,
 ]);
 
 export const DEFAULT_BOOST_CONFIG = Object.freeze({
-  batchOps: false,
-  ttftBoost: false,
+  sessionHandoff: true,
+  ttftBoost: true,
+  batchOps: true,
+  nativeFastIo: true,
+  codeDiscipline: true,
+  dangerGuard: false,
   auditSaver: false,
   quotaAutoResume: false,
-  codeDiscipline: false,
-  nativeFastIo: false,
-  dangerGuard: false,
-  sessionHandoff: false,
 });
 
 export const COMPACT_MAX_BYTES = 8800;
@@ -1983,13 +1991,30 @@ export function mergeBoostRulesIntoContent(baseContent, boost) {
   return `${cleanBase}\n\n${block}\n`;
 }
 
+const boostConfigSyncCache = new Map();
+
 export function readBoostConfigSync(prefsFile) {
   try {
-    if (!prefsFile || !fsSync.existsSync(prefsFile)) {
+    if (!prefsFile) {
       return { ...DEFAULT_BOOST_CONFIG };
     }
+    let st;
+    try {
+      st = fsSync.statSync(prefsFile, { bigint: true });
+    } catch {
+      boostConfigSyncCache.delete(prefsFile);
+      return { ...DEFAULT_BOOST_CONFIG };
+    }
+    const stamp = `${st.mtimeNs}:${st.size}`;
+    const cached = boostConfigSyncCache.get(prefsFile);
+    if (cached && cached.stamp === stamp) {
+      return { ...cached.config };
+    }
     const parsed = JSON.parse(fsSync.readFileSync(prefsFile, 'utf8'));
-    return normalizeBoostConfig(parsed?.boost);
+    const config = normalizeBoostConfig(parsed?.boost);
+    if (boostConfigSyncCache.size > 16) boostConfigSyncCache.clear();
+    boostConfigSyncCache.set(prefsFile, { stamp, config });
+    return { ...config };
   } catch {
     return { ...DEFAULT_BOOST_CONFIG };
   }

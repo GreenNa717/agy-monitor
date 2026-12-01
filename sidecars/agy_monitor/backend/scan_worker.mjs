@@ -701,6 +701,8 @@ export function ensureCacheSchema(db) {
       ON step_ledger(created_at_ms);
     CREATE INDEX IF NOT EXISTS idx_step_ledger_conv_time
       ON step_ledger(conv_id, created_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_step_ledger_type_time
+      ON step_ledger(step_type, created_at_ms);
 
     CREATE TABLE IF NOT EXISTS conv_latest_metrics (
       conv_id TEXT PRIMARY KEY,
@@ -773,7 +775,7 @@ function openCacheDb(cacheDbPath) {
 }
 
 const COLD_CONV_AGE_MS = 10 * 60 * 1000;
-const COLD_RESCAN_MODULO = 2;
+const COLD_RESCAN_MODULO = 8;
 
 async function discoverTranscripts(brainDir, { coldCache = null, scanTick = 0, fullSweep = true } = {}) {
   let entries;
@@ -1387,6 +1389,7 @@ function scanDbWithConnection(db, transcripts, { flushPartial = false, conversat
     const changedConvSet = new Set();
     let updatedFiles = 0;
     let newSteps = 0;
+    let backfilledAny = false;
     const nowMs = Date.now();
 
     for (const item of transcripts) {
@@ -1516,7 +1519,6 @@ function scanDbWithConnection(db, transcripts, { flushPartial = false, conversat
             )
             .all(nowMs - 120_000);
 
-      let backfilledAny = false;
       for (const cand of candidateRows) {
         const cid = String(cand?.conv_id || '');
         if (!cid || (changedConvSet.has(cid) && !needsRewindRepair)) continue;
@@ -1552,6 +1554,17 @@ function scanDbWithConnection(db, transcripts, { flushPartial = false, conversat
     }
 
     const prevEtagRow = db.prepare(`SELECT value FROM scan_meta WHERE key = 'etag'`).get();
+    if (updatedFiles === 0 && !backfilledAny && prevEtagRow?.value) {
+      return {
+        scannedFiles: transcripts.length,
+        updatedFiles: 0,
+        newSteps: 0,
+        changedConvs,
+        etag: prevEtagRow.value,
+        etagChanged: false,
+      };
+    }
+
     const etag = computeDbEtag(db);
     upsertMeta.run('etag', etag);
     upsertMeta.run('last_scan_ms', String(nowMs));
@@ -1640,9 +1653,30 @@ async function runWorkerMain() {
   const db = openCacheDb(cacheDbPath);
   const coldCache = new Map();
   let scanTick = 0;
+  let idleTicks = 0;
   let shuttingDown = false;
   let inFlight = null;
   let timer = null;
+  const baseIntervalMs = Number.isFinite(intervalMs) && intervalMs > 0 ? Math.max(500, intervalMs) : 0;
+  const idleIntervalMs = baseIntervalMs > 0 ? Math.min(12_000, Math.max(baseIntervalMs, baseIntervalMs * 2)) : 0;
+
+  const scheduleNextScan = () => {
+    if (shuttingDown || baseIntervalMs <= 0) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const delay = idleTicks >= 3 ? idleIntervalMs : baseIntervalMs;
+    timer = setTimeout(() => {
+      timer = null;
+      void triggerScan(false).finally(() => {
+        scheduleNextScan();
+      });
+    }, delay);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  };
 
   const triggerScan = (forceNotify = false) => {
     if (shuttingDown) return Promise.resolve(null);
@@ -1656,6 +1690,11 @@ async function runWorkerMain() {
           fullSweep: Boolean(forceNotify) || scanTick === 1,
         });
         const res = await scanDbWithConnection(db, transcripts, { flushPartial: false, conversationsDir });
+        if (res.updatedFiles > 0 || res.etagChanged || forceNotify) {
+          idleTicks = 0;
+        } else {
+          idleTicks += 1;
+        }
         if (scanTick % 30 === 0) {
           try {
             db.exec('PRAGMA shrink_memory;');
@@ -1685,7 +1724,10 @@ async function runWorkerMain() {
   const onParentMessage = (msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'rescan') {
-      void triggerScan(Boolean(msg.forceNotify));
+      idleTicks = 0;
+      void triggerScan(Boolean(msg.forceNotify)).finally(() => {
+        scheduleNextScan();
+      });
     } else if (msg.type === 'shrink') {
       try {
         db.exec('PRAGMA shrink_memory;');
@@ -1708,7 +1750,7 @@ async function runWorkerMain() {
     if (shuttingDown) return;
     shuttingDown = true;
     if (timer) {
-      clearInterval(timer);
+      clearTimeout(timer);
       timer = null;
     }
     if (inFlight) {
@@ -1740,15 +1782,7 @@ async function runWorkerMain() {
   }
 
   await triggerScan(true);
-
-  if (Number.isFinite(intervalMs) && intervalMs > 0 && !shuttingDown) {
-    timer = setInterval(() => {
-      void triggerScan(false);
-    }, Math.max(500, intervalMs));
-    if (typeof timer.unref === 'function') {
-      timer.unref();
-    }
-  }
+  scheduleNextScan();
 }
 
 const isEntrypoint = isSameEntrypoint(process.argv[1], import.meta.url);

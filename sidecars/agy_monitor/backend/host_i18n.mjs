@@ -622,6 +622,8 @@ export function buildHostI18nRuntimeScript() {
     return true;
   }
 
+  var COMBINED_TAGS = { P: 1, DIV: 1, SPAN: 1, LABEL: 1, LI: 1 };
+
   function scanRoot(root) {
     if (!root || !state.active) return;
     if (root.nodeType === 3) {
@@ -642,30 +644,41 @@ export function buildHostI18nRuntimeScript() {
         observeRoot(root.shadowRoot);
         scanRoot(root.shadowRoot);
       }
-      tryCombinedSentence(root);
-    }
-
-    if (root.querySelectorAll) {
-      var attrEls = root.querySelectorAll('[placeholder],[aria-label],[title]');
-      for (var i = 0; i < attrEls.length; i++) processElementAttrs(attrEls[i]);
-
-      var inlineContainers = root.querySelectorAll('p,div,span,label,li');
-      for (var c = 0; c < inlineContainers.length; c++) {
-        var ic = inlineContainers[c];
-        if (ic.childNodes && ic.childNodes.length >= 2 && ic.childNodes.length <= 7 && ic.firstElementChild) {
-          tryCombinedSentence(ic);
-        }
+      if (COMBINED_TAGS[rTag] && root.childNodes && root.childNodes.length >= 2 && root.childNodes.length <= 7 && root.firstElementChild) {
+        tryCombinedSentence(root);
       }
     }
 
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, null);
+    // Single-pass TreeWalker with FILTER_REJECT prunes skipped subtrees (code blocks, chat prose, SVG, HUD) in O(1)
+    var walker = document.createTreeWalker(
+      root,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+      function(node) {
+        if (node.nodeType === 1) {
+          if (node.id && HUD_IDS[node.id]) return NodeFilter.FILTER_REJECT;
+          var tag = (node.tagName || '').toUpperCase();
+          if (tag === 'INPUT' || tag === 'TEXTAREA') return NodeFilter.FILTER_ACCEPT;
+          if (shouldSkipElement(node)) return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    );
     var cur;
     while ((cur = walker.nextNode())) {
       if (cur.nodeType === 3) {
         processTextNode(cur);
-      } else if (cur.nodeType === 1 && cur.shadowRoot) {
-        observeRoot(cur.shadowRoot);
-        scanRoot(cur.shadowRoot);
+      } else if (cur.nodeType === 1) {
+        if (cur.hasAttribute && (cur.hasAttribute('placeholder') || cur.hasAttribute('aria-label') || cur.hasAttribute('title'))) {
+          processElementAttrs(cur);
+        }
+        var cTag = (cur.tagName || '').toUpperCase();
+        if (COMBINED_TAGS[cTag] && cur.childNodes && cur.childNodes.length >= 2 && cur.childNodes.length <= 7 && cur.firstElementChild) {
+          tryCombinedSentence(cur);
+        }
+        if (cur.shadowRoot) {
+          observeRoot(cur.shadowRoot);
+          scanRoot(cur.shadowRoot);
+        }
       }
     }
   }
@@ -683,6 +696,7 @@ export function buildHostI18nRuntimeScript() {
     }
   }
 
+  var flushCounter = 0;
   function flushPending() {
     state.flushTimer = null;
     if (!state.active || document.hidden) return;
@@ -703,12 +717,16 @@ export function buildHostI18nRuntimeScript() {
     for (var i = 0; i < roots.length; i++) {
       scanRoot(roots[i]);
     }
-    pruneDisconnected();
+    flushCounter += 1;
+    if (flushCounter >= 10 || state.origText.size > 1200 || state.origAttr.size > 450) {
+      flushCounter = 0;
+      pruneDisconnected();
+    }
   }
 
   function scheduleFlush() {
     if (!state.active || document.hidden || state.flushTimer) return;
-    state.flushTimer = setTimeout(flushPending, 60);
+    state.flushTimer = setTimeout(flushPending, 120);
   }
 
   function observeRoot(root) {
@@ -719,9 +737,13 @@ export function buildHostI18nRuntimeScript() {
       for (var i = 0; i < muts.length; i++) {
         var m = muts[i];
         if (m.type === 'characterData' && m.target) {
+          var parentEl = m.target.parentElement;
+          if (parentEl && shouldSkipElement(parentEl)) continue;
           state.translatedNodes.delete(m.target);
           state.pending.add(m.target);
         } else if (m.type === 'childList' && m.addedNodes) {
+          var parentTarget = m.target && m.target.nodeType === 1 ? m.target : null;
+          if (parentTarget && shouldSkipElement(parentTarget)) continue;
           for (var j = 0; j < m.addedNodes.length; j++) {
             state.pending.add(m.addedNodes[j]);
           }
