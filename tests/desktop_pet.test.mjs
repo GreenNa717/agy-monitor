@@ -830,7 +830,8 @@ test('desktop_pet macOS native Swift companion integrity, compilation, and statu
   assert.equal(stubMac.cltInstalled, false);
   assert.equal(stubMac.swiftcPath, '');
 
-  // When xcode-select -p succeeds and points to CLT dir, resolve real swiftc inside it
+  // When xcode-select -p succeeds, prefer /usr/bin/swiftc (xcrun shim sets SDKROOT)
+  // and fall back to CLT swiftc only if /usr/bin/swiftc is absent.
   const cltDir = '/Library/Developer/CommandLineTools';
   const cltSwiftc = path.posix.join(cltDir, 'usr', 'bin', 'swiftc');
   const validMac = detectMacHostEnv({
@@ -841,7 +842,17 @@ test('desktop_pet macOS native Swift companion integrity, compilation, and statu
   });
   assert.equal(validMac.isMacOS, true);
   assert.equal(validMac.cltInstalled, true);
-  assert.equal(validMac.swiftcPath, cltSwiftc);
+  assert.equal(validMac.swiftcPath, '/usr/bin/swiftc');
+
+  const fallbackMac = detectMacHostEnv({
+    platform: 'darwin',
+    existsSync: (p) => p === cltDir || p === cltSwiftc,
+    execFileSync: () => `${cltDir}\n`,
+    pathEnv: '/bin',
+  });
+  assert.equal(fallbackMac.isMacOS, true);
+  assert.equal(fallbackMac.cltInstalled, true);
+  assert.equal(fallbackMac.swiftcPath, cltSwiftc);
 
   if (process.platform === 'darwin') {
     const prevSkip = process.env.AGY_MONITOR_SKIP_DESKTOP_PROBE;

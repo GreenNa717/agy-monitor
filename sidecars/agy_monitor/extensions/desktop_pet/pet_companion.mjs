@@ -49,10 +49,12 @@ export function detectMacHostEnv(opts = {}) {
   const cltInstalled = Boolean(devDir && existsSync(devDir));
   const candidates = [];
   if (cltInstalled) {
+    // Prefer /usr/bin/swiftc (xcrun shim) once CLT is verified: ${devDir}/usr/bin/swiftc
+    // in CLT is a direct symlink to swift-frontend without SDKROOT, failing stdlib lookup.
     candidates.push(
+      '/usr/bin/swiftc',
       path.posix.join(devDir, 'usr', 'bin', 'swiftc'),
       path.posix.join(devDir, 'Toolchains', 'XcodeDefault.xctoolchain', 'usr', 'bin', 'swiftc'),
-      '/usr/bin/swiftc',
     );
   }
   for (const dir of String(opts.pathEnv ?? process.env.PATH ?? '').split(':')) {
