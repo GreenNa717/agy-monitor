@@ -102,6 +102,21 @@ export function createOtherHub({
   const proxyHttp1Input = document.getElementById("otherProxyHttp1Toggle");
   const proxyHintEl = document.getElementById("otherProxyHint");
 
+  const gnetBadgeEl = document.getElementById("otherGeminiNetBadge");
+  const gnetModeGroup = document.getElementById("otherGeminiNodeModeGroup");
+  const gnetModeNoteEl = document.getElementById("otherGeminiNetModeNote");
+  const gnetDisableQuicInput = document.getElementById("otherGeminiDisableQuicToggle");
+  const gnetWarmInput = document.getElementById("otherGeminiWarmToggle");
+  const gnetCheckupBtn = document.getElementById("otherGeminiCheckupBtn");
+  const gnetBaselineBtn = document.getElementById("otherGeminiBaselineBtn");
+  const gnetCopyOverrideBtn = document.getElementById("otherGeminiCopyOverrideBtn");
+  const gnetCheckupBox = document.getElementById("otherGeminiCheckupBox");
+  const gnetClashUrlInput = document.getElementById("otherGeminiClashUrlInput");
+  const gnetClashSecretInput = document.getElementById("otherGeminiClashSecretInput");
+  const gnetClashSaveBtn = document.getElementById("otherGeminiClashSaveBtn");
+  const gnetClashTestBtn = document.getElementById("otherGeminiClashTestBtn");
+  const gnetClashResEl = document.getElementById("otherGeminiClashResult");
+
   const antiBanCardEl = document.getElementById("otherAntiBanCard");
   const antiBanToggleInput = document.getElementById("otherAntiBanToggle");
   const antiBanBadgeEl = document.getElementById("otherAntiBanBadge");
@@ -143,6 +158,9 @@ export function createOtherHub({
   let busyToggle = false;
   let busyLite = false;
   let busySl = false;
+  let busyGnet = false;
+  let busyGnetCheckup = false;
+  let busyGnetClash = false;
   let destroyed = false;
   const cleanups = [];
 
@@ -158,6 +176,20 @@ export function createOtherHub({
     },
     proxyStatus: null,
     proxyTest: null,
+    geminiNet: {
+      nodeMode: "follow",
+      disableQuic: true,
+      warmKeepAlive: true,
+      clashControllerUrl: "",
+      hasClashSecret: false,
+      clashGroupName: "",
+      pinCooldownMin: 30,
+    },
+    geminiWarmStatus: null,
+    geminiCheckup: null,
+    geminiComparison: null,
+    geminiOverride: null,
+    geminiClashResult: null,
     quotaQueryEnabled: true,
     liteMode: false,
     compliance: {
@@ -315,6 +347,7 @@ export function createOtherHub({
 
   function render() {
     renderProxy();
+    renderGeminiNet();
     const abPolicy = buildAntiBanPolicyLocal(state.antiBanLevel);
     const antiBanEnabled = abPolicy.enabled;
     const quotaLockedByAntiBan = abPolicy.blockActiveQuotaRpc;
@@ -348,7 +381,7 @@ export function createOtherHub({
     document.addEventListener("keydown", onConfirmKeyDown);
     cleanups.push(() => document.removeEventListener("keydown", onConfirmKeyDown));
   }
-  if (antiBanToggleInput) {
+    if (antiBanToggleInput) {
       antiBanToggleInput.checked = antiBanEnabled;
       antiBanToggleInput.disabled = busyAntiBan;
       antiBanToggleInput.setAttribute("aria-checked", String(antiBanEnabled));
@@ -980,6 +1013,326 @@ export function createOtherHub({
     cleanups.push(() => proxyHttp1Input.removeEventListener("change", onHttp1Change));
   }
 
+  function renderGeminiNet() {
+    const cfg = state.geminiNet || {};
+    const warm = state.geminiWarmStatus || {};
+    const mode = cfg.nodeMode === "auto" ? "auto" : "follow";
+
+    if (gnetModeGroup) {
+      gnetModeGroup.querySelectorAll("[data-gnet-mode]").forEach((btn) => {
+        const m = btn.getAttribute("data-gnet-mode");
+        const isCurrent = m === mode;
+        btn.classList.toggle("is-active", isCurrent);
+        btn.setAttribute("aria-selected", String(isCurrent));
+        btn.disabled = busyGnet;
+      });
+    }
+    if (gnetModeNoteEl) {
+      gnetModeNoteEl.textContent =
+        mode === "auto"
+          ? "自动切换：仅测速并切换独立 AI/Gemini 组（稳态锁定 30 分钟），绝不碰前台主组。"
+          : "跟随设置：绝不自动切换梯子节点，保护固定 IP、养号稳定性与前台流量。";
+    }
+    if (gnetDisableQuicInput) {
+      gnetDisableQuicInput.checked = cfg.disableQuic !== false;
+      gnetDisableQuicInput.disabled = busyGnet;
+    }
+    if (gnetWarmInput) {
+      gnetWarmInput.checked = cfg.warmKeepAlive !== false;
+      gnetWarmInput.disabled = busyGnet;
+    }
+    if (gnetBadgeEl) {
+      if (warm.active && warm.connected && typeof warm.lastPingMs === "number") {
+        gnetBadgeEl.className = "other-status-pill is-on";
+        gnetBadgeEl.textContent = `热连 ${Math.round(warm.lastPingMs)}ms`;
+      } else if (mode === "auto") {
+        gnetBadgeEl.className = "other-status-pill is-info";
+        gnetBadgeEl.textContent = "自动优选";
+      } else {
+        gnetBadgeEl.className = "other-status-pill is-muted";
+        gnetBadgeEl.textContent = "跟随设置";
+      }
+    }
+    if (gnetCheckupBtn) {
+      gnetCheckupBtn.disabled = busyGnetCheckup;
+      gnetCheckupBtn.textContent = busyGnetCheckup ? "3轮测速中…" : "三轮体检";
+    }
+    if (gnetBaselineBtn) {
+      gnetBaselineBtn.disabled = busyGnetCheckup;
+    }
+    if (gnetClashUrlInput && document.activeElement !== gnetClashUrlInput) {
+      gnetClashUrlInput.value = cfg.clashControllerUrl || "";
+    }
+    if (gnetClashSecretInput) {
+      gnetClashSecretInput.placeholder = cfg.hasClashSecret ? "已保存(留空沿用)" : "可选 Secret";
+    }
+    if (gnetClashSaveBtn) gnetClashSaveBtn.disabled = busyGnet;
+    if (gnetClashTestBtn) {
+      gnetClashTestBtn.disabled = busyGnetClash;
+      gnetClashTestBtn.textContent = busyGnetClash ? "测速中…" : "独立 AI 组测速";
+    }
+
+    if (gnetCheckupBox) {
+      const ck = state.geminiCheckup;
+      if (!ck) {
+        gnetCheckupBox.hidden = true;
+      } else {
+        gnetCheckupBox.hidden = false;
+        gnetCheckupBox.textContent = "";
+        const grid = document.createElement("div");
+        grid.className = "other-gnet-grid";
+
+        const addStat = (label, value, tone = "") => {
+          const item = document.createElement("div");
+          item.className = "other-gnet-stat";
+          const l = document.createElement("span");
+          l.className = "other-gnet-stat-label";
+          l.textContent = label;
+          const v = document.createElement("span");
+          v.className = `other-gnet-stat-val${tone ? ` is-${tone}` : ""}`;
+          v.textContent = value;
+          item.append(l, v);
+          grid.appendChild(item);
+        };
+
+        const fmtMean = (stat) => {
+          if (!stat || stat.mean === null || stat.mean === undefined) return "--";
+          const dropTxt = Array.isArray(stat.dropped) && stat.dropped.length > 0 ? ` (去异${stat.dropped.length})` : "";
+          return `${stat.mean}ms${dropTxt}`;
+        };
+
+        addStat("H2 冷连均值(3轮)", fmtMean(ck.h2?.coldTtfb));
+        addStat("H1 冷连均值(3轮)", fmtMean(ck.h1?.coldTtfb));
+
+        const warmMean = ck.warmPool?.mean ?? ck.h2?.warmTtfb?.mean ?? null;
+        const coldRef = ck.h2?.coldTtfb?.mean ?? null;
+        let warmTxt = warmMean !== null ? `${warmMean}ms` : "--";
+        if (warmMean !== null && coldRef && coldRef > 0) {
+          const pct = Math.round(((coldRef - warmMean) / coldRef) * 100);
+          if (pct > 0) warmTxt += ` (-${pct}%)`;
+        }
+        addStat("热复用均值", warmTxt, warmMean !== null ? "good" : "");
+
+        const hist = ck.historicalTtft;
+        const histTxt = hist?.trimmedMeanMs ? `${hist.trimmedMeanMs}ms (${hist.sampleCount}次)` : "暂无样本";
+        addStat("历史真实首字", histTxt);
+
+        const cmp = state.geminiComparison;
+        if (cmp && cmp.h2Cold && cmp.h2Cold.deltaMs !== 0) {
+          const sign = cmp.h2Cold.deltaMs > 0 ? "+" : "";
+          addStat(
+            "对比基线 (H2)",
+            `${sign}${cmp.h2Cold.deltaMs}ms (${sign}${cmp.h2Cold.deltaPct}%)`,
+            cmp.h2Cold.deltaMs < 0 ? "good" : "warn"
+          );
+        }
+        gnetCheckupBox.appendChild(grid);
+
+        const recs = Array.isArray(ck.recommendations) ? ck.recommendations : [];
+        if (recs.length > 0) {
+          const recWrap = document.createElement("div");
+          recWrap.className = "other-gnet-recs";
+          for (const r of recs.slice(0, 4)) {
+            const line = document.createElement("div");
+            line.className = `other-gnet-rec is-${r.level || "tip"}`;
+            line.textContent = `• ${r.text}`;
+            recWrap.appendChild(line);
+          }
+          gnetCheckupBox.appendChild(recWrap);
+        }
+      }
+    }
+
+    if (gnetClashResEl) {
+      const cr = state.geminiClashResult;
+      if (!cr) {
+        gnetClashResEl.hidden = true;
+      } else {
+        gnetClashResEl.hidden = false;
+        gnetClashResEl.textContent = cr;
+      }
+    }
+  }
+
+  async function saveGeminiNetPatch(patch, toastText = "") {
+    if (busyGnet || destroyed) return;
+    busyGnet = true;
+    renderGeminiNet();
+    try {
+      const res = await requestJson("/api/network/gemini/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (destroyed) return;
+      if (res.config) state.geminiNet = { ...state.geminiNet, ...res.config };
+      if (res.warmStatus) state.geminiWarmStatus = res.warmStatus;
+      if (res.mihomoOverride) state.geminiOverride = res.mihomoOverride;
+      if (toastText) onToast?.(toastText, "success");
+    } catch (err) {
+      if (!destroyed) onToast?.(err?.message || "保存网络优化设置失败", "error");
+    } finally {
+      busyGnet = false;
+      if (!destroyed) renderGeminiNet();
+    }
+  }
+
+  async function runGeminiCheckup({ saveAsBaseline = false } = {}) {
+    if (busyGnetCheckup || destroyed) return;
+    busyGnetCheckup = true;
+    renderGeminiNet();
+    try {
+      const res = await requestJson("/api/network/gemini/checkup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rounds: 3, saveAsBaseline }),
+      });
+      if (destroyed) return;
+      if (res.checkup) state.geminiCheckup = res.checkup;
+      state.geminiComparison = res.comparison || null;
+      if (res.warmStatus) state.geminiWarmStatus = res.warmStatus;
+      onToast?.(saveAsBaseline ? "三轮体检完成并已保存为基线" : "三轮网络体检已完成", "success");
+    } catch (err) {
+      if (!destroyed) onToast?.(err?.message || "网络体检失败", "error");
+    } finally {
+      busyGnetCheckup = false;
+      if (!destroyed) renderGeminiNet();
+    }
+  }
+
+  async function handleCopyMihomoOverride() {
+    try {
+      let overrideObj = state.geminiOverride;
+      if (!overrideObj) {
+        const st = await requestJson("/api/network/gemini/status");
+        overrideObj = st?.mihomoOverride || null;
+        state.geminiOverride = overrideObj;
+      }
+      const text = overrideObj?.jsOverride || "";
+      if (!text) return;
+      await copyText(text);
+      onToast?.("已复制 Mihomo 专属分流覆写脚本（仅分流 Antigravity 与 Gemini，不动前台）", "success");
+    } catch (err) {
+      onToast?.(err?.message || "复制失败", "error");
+    }
+  }
+
+  async function handleClashAiTest() {
+    if (busyGnetClash || destroyed) return;
+    busyGnetClash = true;
+    renderGeminiNet();
+    try {
+      const applyBest = state.geminiNet?.nodeMode === "auto";
+      const res = await requestJson("/api/network/gemini/clash/nodes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          controllerUrl: gnetClashUrlInput ? gnetClashUrlInput.value.trim() : "",
+          secret: gnetClashSecretInput ? gnetClashSecretInput.value.trim() : "",
+          applyBest,
+        }),
+      });
+      if (destroyed) return;
+      if (!res.ok) {
+        state.geminiClashResult = res.error || "连接 Clash/Mihomo 失败";
+        onToast?.(state.geminiClashResult, "info");
+      } else if (!res.selectedGroup) {
+        state.geminiClashResult = res.message || "未检测到独立 AI 组";
+        onToast?.("未检测到独立 AI 组，已保护前台节点", "info");
+      } else {
+        const top = (res.benchmark?.results || [])
+          .filter((x) => x.ok)
+          .slice(0, 3)
+          .map((x, idx) => `${idx + 1}. ${x.name}: ${x.meanMs}ms (${x.successRate}%)`)
+          .join("\n");
+        const statusLine = res.switched
+          ? `已切换独立组 [${res.selectedGroup.name}] → ${res.switchedTo}`
+          : res.blockedReason === "follow_mode"
+            ? `跟随设置模式（仅测速，未切节点；当前 [${res.selectedGroup.name}]: ${res.selectedGroup.now}）`
+            : `独立组 [${res.selectedGroup.name}] 当前: ${res.selectedGroup.now}`;
+        state.geminiClashResult = `${statusLine}${top ? `\n${top}` : ""}`;
+        onToast?.(res.switched ? `已优选切换至 ${res.switchedTo}` : "独立 AI 组三轮测速完成", "success");
+      }
+    } catch (err) {
+      if (!destroyed) {
+        state.geminiClashResult = err?.message || "测速失败";
+        onToast?.(state.geminiClashResult, "error");
+      }
+    } finally {
+      busyGnetClash = false;
+      if (!destroyed) renderGeminiNet();
+    }
+  }
+
+  if (gnetModeGroup) {
+    gnetModeGroup.querySelectorAll("[data-gnet-mode]").forEach((btn) => {
+      const onClick = () => {
+        const nextMode = btn.getAttribute("data-gnet-mode") === "auto" ? "auto" : "follow";
+        if (nextMode === state.geminiNet?.nodeMode) return;
+        void saveGeminiNetPatch(
+          { nodeMode: nextMode },
+          nextMode === "auto"
+            ? "已切换为「自动切换」（仅管理独立 AI 组，30 分钟稳态锁定）"
+            : "已切换为「跟随设置」（绝不自动切换节点）"
+        );
+      };
+      btn.addEventListener("click", onClick);
+      cleanups.push(() => btn.removeEventListener("click", onClick));
+    });
+  }
+  if (gnetDisableQuicInput) {
+    const onQuicChange = () => {
+      void saveGeminiNetPatch(
+        { disableQuic: Boolean(gnetDisableQuicInput.checked) },
+        gnetDisableQuicInput.checked ? "已开启禁用 QUIC（重启 Antigravity 生效）" : "已关闭禁用 QUIC（重启生效）"
+      );
+    };
+    gnetDisableQuicInput.addEventListener("change", onQuicChange);
+    cleanups.push(() => gnetDisableQuicInput.removeEventListener("change", onQuicChange));
+  }
+  if (gnetWarmInput) {
+    const onWarmChange = () => {
+      void saveGeminiNetPatch(
+        { warmKeepAlive: Boolean(gnetWarmInput.checked) },
+        gnetWarmInput.checked ? "已开启隧道预热保活" : "已关闭隧道预热保活"
+      );
+    };
+    gnetWarmInput.addEventListener("change", onWarmChange);
+    cleanups.push(() => gnetWarmInput.removeEventListener("change", onWarmChange));
+  }
+  if (gnetCheckupBtn) {
+    const onCheckup = () => void runGeminiCheckup({ saveAsBaseline: false });
+    gnetCheckupBtn.addEventListener("click", onCheckup);
+    cleanups.push(() => gnetCheckupBtn.removeEventListener("click", onCheckup));
+  }
+  if (gnetBaselineBtn) {
+    const onBaseline = () => void runGeminiCheckup({ saveAsBaseline: true });
+    gnetBaselineBtn.addEventListener("click", onBaseline);
+    cleanups.push(() => gnetBaselineBtn.removeEventListener("click", onBaseline));
+  }
+  if (gnetCopyOverrideBtn) {
+    const onCopyOv = () => void handleCopyMihomoOverride();
+    gnetCopyOverrideBtn.addEventListener("click", onCopyOv);
+    cleanups.push(() => gnetCopyOverrideBtn.removeEventListener("click", onCopyOv));
+  }
+  if (gnetClashSaveBtn) {
+    const onSaveClash = () => {
+      const urlVal = gnetClashUrlInput ? gnetClashUrlInput.value.trim() : "";
+      const secretVal = gnetClashSecretInput ? gnetClashSecretInput.value.trim() : "";
+      const patch = { clashControllerUrl: urlVal };
+      if (secretVal) patch.clashSecret = secretVal;
+      void saveGeminiNetPatch(patch, "已保存 Clash/Mihomo 控制配置");
+      if (gnetClashSecretInput) gnetClashSecretInput.value = "";
+    };
+    gnetClashSaveBtn.addEventListener("click", onSaveClash);
+    cleanups.push(() => gnetClashSaveBtn.removeEventListener("click", onSaveClash));
+  }
+  if (gnetClashTestBtn) {
+    const onClashTest = () => void handleClashAiTest();
+    gnetClashTestBtn.addEventListener("click", onClashTest);
+    cleanups.push(() => gnetClashTestBtn.removeEventListener("click", onClashTest));
+  }
+
   if (antiBanToggleInput) {
     const onAntiBanChange = () => void handleToggleAntiBan();
     antiBanToggleInput.addEventListener("change", onAntiBanChange);
@@ -1026,6 +1379,12 @@ export function createOtherHub({
       }
       if (prefs.proxyStatus && typeof prefs.proxyStatus === "object") {
         state.proxyStatus = prefs.proxyStatus;
+      }
+      if (prefs.geminiNet && typeof prefs.geminiNet === "object") {
+        state.geminiNet = { ...state.geminiNet, ...prefs.geminiNet };
+      }
+      if (prefs.geminiWarmStatus && typeof prefs.geminiWarmStatus === "object") {
+        state.geminiWarmStatus = prefs.geminiWarmStatus;
       }
       if (typeof prefs.quotaQueryEnabled === "boolean") {
         state.quotaQueryEnabled = prefs.quotaQueryEnabled;

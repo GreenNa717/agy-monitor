@@ -3,6 +3,7 @@ import path from 'node:path';
 import { atomicWriteBuffer, atomicWriteJson } from './paths.mjs';
 import { DEFAULT_BOOST_CONFIG, normalizeBoostConfig } from './boost_tools.mjs';
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig } from './proxy_manager.mjs';
+import { DEFAULT_GEMINI_NET_CONFIG, normalizeGeminiNetConfig } from './gemini_net_optimizer.mjs';
 
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const VALID_LANGUAGES = new Set(['zh-CN', 'en']);
@@ -198,6 +199,7 @@ function defaultPrefs() {
     liteMode: false,
     boost: { ...DEFAULT_BOOST_CONFIG },
     proxy: { ...DEFAULT_PROXY_CONFIG, enabled: false },
+    geminiNet: { ...DEFAULT_GEMINI_NET_CONFIG },
     memoryGuard: {
       autoTrimEnabled: true,
       thresholdMb: 1800,
@@ -638,6 +640,7 @@ export function createStorage(paths) {
         ? raw.proxy
         : { ...DEFAULT_PROXY_CONFIG, enabled: !getAntiBanPolicy(resolvedAntiBanLevel).blockProxy };
     const proxy = normalizeProxyConfig(rawProxy);
+    const geminiNet = normalizeGeminiNetConfig(raw.geminiNet);
 
     const rawGuard = raw.memoryGuard && typeof raw.memoryGuard === 'object' ? raw.memoryGuard : {};
     const memoryGuard = {
@@ -676,6 +679,7 @@ export function createStorage(paths) {
           : base.liteMode,
       boost,
       proxy,
+      geminiNet,
       memoryGuard,
     };
   }
@@ -970,6 +974,19 @@ export function createStorage(paths) {
           patch.proxy && typeof patch.proxy === 'object'
             ? { ...current.proxy, ...patch.proxy }
             : current.proxy;
+        const rawNetPatch = patch.geminiNet && typeof patch.geminiNet === 'object' ? patch.geminiNet : null;
+        const mergedGeminiNet = rawNetPatch
+          ? {
+              ...current.geminiNet,
+              ...rawNetPatch,
+              clashSecret:
+                rawNetPatch.clearClashSecret === true
+                  ? ''
+                  : typeof rawNetPatch.clashSecret === 'string' && rawNetPatch.clashSecret.trim()
+                    ? rawNetPatch.clashSecret.trim()
+                    : current.geminiNet.clashSecret,
+            }
+          : current.geminiNet;
         const mergedAntiBanProfiles =
           patch.antiBanProfiles && typeof patch.antiBanProfiles === 'object'
             ? { ...current.antiBanProfiles, ...patch.antiBanProfiles }
@@ -994,6 +1011,7 @@ export function createStorage(paths) {
           contextWindowCap: resolvedCap,
           boost: mergedBoost,
           proxy: mergedProxy,
+          geminiNet: mergedGeminiNet,
           memoryGuard: mergedGuard,
         });
         await atomicWriteJson(paths.userPrefsFile, next);

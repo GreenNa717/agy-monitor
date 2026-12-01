@@ -3731,6 +3731,13 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
       if (app.commandLine && !app.commandLine.hasSwitch('remote-debugging-port')) {
         app.commandLine.appendSwitch('remote-debugging-port', '0');
       }
+      if (
+        app.commandLine &&
+        startupPrefs?.geminiNet?.disableQuic !== false &&
+        !app.commandLine.hasSwitch('disable-quic')
+      ) {
+        app.commandLine.appendSwitch('disable-quic');
+      }
       if (startupProxy.enabled && startupProxy.chromiumServer && app.commandLine) {
         if (!app.commandLine.hasSwitch('proxy-server')) {
           app.commandLine.appendSwitch('proxy-server', startupProxy.chromiumServer);

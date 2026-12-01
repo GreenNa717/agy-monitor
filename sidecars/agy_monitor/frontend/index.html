@@ -1117,6 +1117,78 @@
             </div>
           </section>
 
+          <!-- 选项零-A：Gemini 网络优化与三轮链路体检 -->
+          <section class="other-card" id="otherGeminiNetCard" aria-label="Gemini 网络优化与三轮体检">
+            <div class="other-card-head">
+              <div class="other-card-title-group">
+                <span class="other-card-title">Gemini 网络优化</span>
+                <span class="other-card-sub">三轮体检、隧道预热保活与独立 AI 组分流</span>
+              </div>
+              <span class="other-status-pill is-muted" id="otherGeminiNetBadge">跟随设置</span>
+            </div>
+
+            <div class="other-antiban-level-row">
+              <span class="other-antiban-level-label">节点策略</span>
+              <div class="filter-tab-group other-gnet-modes" id="otherGeminiNodeModeGroup" role="tablist" aria-label="Gemini 节点策略">
+                <button class="filter-tab is-active" type="button" role="tab" data-gnet-mode="follow" aria-selected="true">跟随设置</button>
+                <button class="filter-tab" type="button" role="tab" data-gnet-mode="auto" aria-selected="false">自动切换</button>
+              </div>
+            </div>
+            <div class="other-antiban-note" id="otherGeminiNetModeNote">
+              跟随设置：绝不自动切换梯子节点，保护固定 IP、养号稳定性与前台流量。
+            </div>
+
+            <div class="other-gnet-toggles">
+              <label class="other-proxy-check" title="为 Electron 注入 --disable-quic，消除国内运营商 UDP QoS 导致的 1–3s 黑洞回退（重启生效）">
+                <input type="checkbox" id="otherGeminiDisableQuicToggle" checked aria-label="禁用 QUIC" />
+                <span>禁用 QUIC (防黑洞)</span>
+              </label>
+              <label class="other-proxy-check" title="低开销 H2 PING 保持代理隧道与 DNS 热态，零解密不换出口 IP">
+                <input type="checkbox" id="otherGeminiWarmToggle" checked aria-label="隧道预热保活" />
+                <span>隧道预热保活</span>
+              </label>
+            </div>
+
+            <div class="other-sl-actions other-gnet-actions">
+              <button class="theme-pill-btn is-primary" id="otherGeminiCheckupBtn" type="button">三轮体检</button>
+              <button class="theme-pill-btn" id="otherGeminiBaselineBtn" type="button">设为基线</button>
+              <button class="theme-pill-btn" id="otherGeminiCopyOverrideBtn" type="button">复制分流覆写</button>
+            </div>
+
+            <div class="other-gnet-report" id="otherGeminiCheckupBox" hidden></div>
+
+            <details class="other-gnet-clash" id="otherGeminiClashDetails">
+              <summary class="other-gnet-clash-sum">Clash / Mihomo 独立 AI 组分流（可选）</summary>
+              <div class="other-gnet-clash-body">
+                <div class="other-proxy-input-row">
+                  <input
+                    class="other-cmd-input other-proxy-input"
+                    id="otherGeminiClashUrlInput"
+                    type="text"
+                    placeholder="控制地址，留空自动扫 9090/9097"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label="Clash 控制地址"
+                  />
+                  <input
+                    class="other-cmd-input other-gnet-secret-input"
+                    id="otherGeminiClashSecretInput"
+                    type="password"
+                    placeholder="可选 Secret"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label="Clash 控制密钥"
+                  />
+                </div>
+                <div class="other-sl-actions">
+                  <button class="theme-pill-btn" id="otherGeminiClashSaveBtn" type="button">保存配置</button>
+                  <button class="theme-pill-btn is-primary" id="otherGeminiClashTestBtn" type="button">独立 AI 组测速</button>
+                </div>
+                <div class="other-gnet-clash-res" id="otherGeminiClashResult" hidden></div>
+              </div>
+            </details>
+          </section>
+
           <!-- 选项零-B：防封模式（默认「禁中高危」，降级或关闭需弹窗确认风险条款） -->
           <section class="other-card is-antiban-active" id="otherAntiBanCard" data-antiban-level="medium" aria-label="防封模式" data-i18n-aria="other.antiBanAriaLabel">
             <div class="other-card-head">

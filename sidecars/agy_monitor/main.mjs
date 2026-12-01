@@ -39,6 +39,19 @@ import {
   resolveEffectiveProxySpec,
 } from './backend/proxy_manager.mjs';
 import {
+  benchmarkClashAiGroup,
+  buildMihomoSplitOverride,
+  compareCheckupWithBaseline,
+  createGeminiWarmKeeper,
+  inspectClashAiGroups,
+  normalizeGeminiNetConfig,
+  readSavedBaseline,
+  runGeminiNetworkCheckup,
+  sanitizePublicGeminiNetConfig,
+  switchClashGroupNode,
+  writeSavedBaseline,
+} from './backend/gemini_net_optimizer.mjs';
+import {
   controlBackdropCompanion,
   ensureBackdropAssets,
   getBackdropStatus,
@@ -1153,6 +1166,11 @@ export function createMonitorHandlers({
   cdpBridge = null,
   quotaClient = null,
   quotaAutoResumeWatcher = null,
+  geminiWarmKeeper = null,
+  geminiCheckupRunner = runGeminiNetworkCheckup,
+  clashGroupInspector = inspectClashAiGroups,
+  clashGroupBenchmarker = benchmarkClashAiGroup,
+  clashNodeSwitcher = switchClashGroupNode,
   accountManager = null,
   accountDriver = null,
   memoryManager = null,
@@ -2254,6 +2272,222 @@ export function createMonitorHandlers({
     });
   });
 
+  // =========================================================================
+  // Gemini Network Optimizer & 3-Round Diagnostics (follow / auto node mode)
+  // =========================================================================
+  const geminiBaselineFile = resolvedPaths.pluginDataDir
+    ? path.join(resolvedPaths.pluginDataDir, 'gemini_net_baseline.json')
+    : '';
+  let lastGeminiCheckup = null;
+  let lastPinnedSwitchAtMs = 0;
+  let lastPinnedNode = '';
+  let lastPinnedGroup = '';
+
+  register('GET', '/api/network/gemini/status', async () => {
+    const prefs = await store.getPrefs();
+    const netCfg = normalizeGeminiNetConfig(prefs.geminiNet);
+    const baseline = await readSavedBaseline(geminiBaselineFile);
+    const comparison = compareCheckupWithBaseline(lastGeminiCheckup, baseline);
+    return {
+      ok: true,
+      config: sanitizePublicGeminiNetConfig(netCfg),
+      warmStatus: geminiWarmKeeper?.getStatus?.() || { active: false, connected: false, lastPingMs: null, pingCount: 0 },
+      lastCheckup: lastGeminiCheckup,
+      baseline,
+      comparison,
+      pinState: {
+        lastPinnedAtMs: lastPinnedSwitchAtMs,
+        lastPinnedNode,
+        lastPinnedGroup,
+      },
+      mihomoOverride: buildMihomoSplitOverride({ groupName: netCfg.clashGroupName || 'AGY-Gemini' }),
+    };
+  });
+
+  register('POST', '/api/network/gemini/config', async (data = {}) => {
+    const src = data && typeof data === 'object' ? data : {};
+    const patch = {};
+    if (src.nodeMode === 'follow' || src.nodeMode === 'auto') patch.nodeMode = src.nodeMode;
+    if (typeof src.disableQuic === 'boolean') patch.disableQuic = src.disableQuic;
+    if (typeof src.warmKeepAlive === 'boolean') patch.warmKeepAlive = src.warmKeepAlive;
+    if (src.warmIntervalSec !== undefined) patch.warmIntervalSec = Number(src.warmIntervalSec);
+    if (typeof src.clashControllerUrl === 'string') patch.clashControllerUrl = src.clashControllerUrl;
+    if (src.clearClashSecret === true) {
+      patch.clearClashSecret = true;
+    } else if (typeof src.clashSecret === 'string' && src.clashSecret.trim()) {
+      patch.clashSecret = src.clashSecret.trim();
+    }
+    if (typeof src.clashGroupName === 'string') patch.clashGroupName = src.clashGroupName;
+    if (src.pinCooldownMin !== undefined) patch.pinCooldownMin = Number(src.pinCooldownMin);
+
+    const updatedPrefs = await store.updatePrefs({ geminiNet: patch });
+    const netCfg = normalizeGeminiNetConfig(updatedPrefs.geminiNet);
+
+    if (geminiWarmKeeper) {
+      if (netCfg.warmKeepAlive) {
+        geminiWarmKeeper.start({ intervalSec: netCfg.warmIntervalSec });
+      } else {
+        geminiWarmKeeper.stop();
+      }
+    }
+
+    return {
+      ok: true,
+      config: sanitizePublicGeminiNetConfig(netCfg),
+      warmStatus: geminiWarmKeeper?.getStatus?.() || { active: false, connected: false, lastPingMs: null, pingCount: 0 },
+      mihomoOverride: buildMihomoSplitOverride({ groupName: netCfg.clashGroupName || 'AGY-Gemini' }),
+    };
+  });
+
+  register('POST', '/api/network/gemini/checkup', async (data = {}) => {
+    const prefs = await store.getPrefs();
+    const netCfg = normalizeGeminiNetConfig(prefs.geminiNet);
+    const proxyCfg = normalizeProxyConfig(prefs.proxy);
+    const rounds = Number.isInteger(Number(data?.rounds))
+      ? Math.max(2, Math.min(5, Number(data.rounds)))
+      : 3;
+
+    const checkup = await geminiCheckupRunner({
+      proxyConfig: { ...proxyCfg, enabled: true },
+      geminiNetConfig: netCfg,
+      cacheDbPath: resolvedPaths.cacheDbPath,
+      warmKeeper: geminiWarmKeeper,
+      rounds,
+    });
+    lastGeminiCheckup = checkup;
+
+    let baseline = await readSavedBaseline(geminiBaselineFile);
+    const shouldSaveBaseline = Boolean(data?.saveAsBaseline) || (!baseline && checkup.ok);
+    if (shouldSaveBaseline && checkup.ok) {
+      await writeSavedBaseline(geminiBaselineFile, checkup);
+      baseline = checkup;
+    }
+    const comparison = compareCheckupWithBaseline(checkup, baseline);
+
+    return {
+      ok: true,
+      checkup,
+      baseline,
+      baselineSaved: shouldSaveBaseline && checkup.ok,
+      comparison,
+      warmStatus: geminiWarmKeeper?.getStatus?.() || null,
+    };
+  });
+
+  register('POST', '/api/network/gemini/clash/nodes', async (data = {}) => {
+    const prefs = await store.getPrefs();
+    const netCfg = normalizeGeminiNetConfig(prefs.geminiNet);
+    const inspect = await clashGroupInspector({
+      controllerUrl: typeof data?.controllerUrl === 'string' && data.controllerUrl.trim() ? data.controllerUrl.trim() : netCfg.clashControllerUrl,
+      secret: typeof data?.secret === 'string' && data.secret.trim() ? data.secret.trim() : netCfg.clashSecret,
+      preferredGroup: typeof data?.groupName === 'string' && data.groupName.trim() ? data.groupName.trim() : netCfg.clashGroupName,
+    });
+
+    if (!inspect.detected) {
+      return {
+        ok: false,
+        detected: false,
+        error: '未检测到本机 Clash / Mihomo 控制端口（9090/9097），可手填控制地址或使用下方分流覆写。',
+        mihomoOverride: buildMihomoSplitOverride({ groupName: netCfg.clashGroupName || 'AGY-Gemini' }),
+      };
+    }
+    if (!inspect.authorized) {
+      return {
+        ok: false,
+        detected: true,
+        authorized: false,
+        needsSecret: true,
+        url: inspect.url,
+        error: `已检测到 ${inspect.url}，但需要填写 Clash/Mihomo 外部控制密钥（Secret）才能读取独立 AI 策略组。`,
+      };
+    }
+    if (!inspect.selectedGroup) {
+      return {
+        ok: true,
+        detected: true,
+        authorized: true,
+        url: inspect.url,
+        mode: inspect.mode,
+        isGlobalMode: inspect.isGlobalMode,
+        isolatedGroups: [],
+        selectedGroup: null,
+        switched: false,
+        blockedReason: 'no_isolated_ai_group',
+        message: '未找到独立的 AI/Gemini 策略组；为保护你原来的前台节点，已跳过切换。可复制下方 Mihomo 专属分流覆写。',
+        mihomoOverride: buildMihomoSplitOverride({ groupName: 'AGY-Gemini' }),
+      };
+    }
+
+    const secretUsed = typeof data?.secret === 'string' && data.secret.trim() ? data.secret.trim() : netCfg.clashSecret;
+    const bench = await clashGroupBenchmarker({
+      controllerUrl: inspect.url,
+      secret: secretUsed,
+      groupName: inspect.selectedGroup.name,
+      nodes: inspect.selectedGroup.nodes,
+      rounds: 3,
+      maxNodes: 10,
+    });
+
+    const wantApply = Boolean(data?.applyBest);
+    let switched = false;
+    let blockedReason = '';
+    let switchedTo = '';
+
+    if (wantApply) {
+      if (netCfg.nodeMode !== 'auto') {
+        blockedReason = 'follow_mode';
+      } else if (inspect.isGlobalMode) {
+        blockedReason = 'global_mode_protected';
+      } else if (!bench.bestNode) {
+        blockedReason = 'no_reachable_node';
+      } else if (bench.bestNode.name === inspect.selectedGroup.now) {
+        blockedReason = 'already_best';
+      } else {
+        const nowMs = Date.now();
+        const cooldownMs = netCfg.pinCooldownMin * 60_000;
+        if (!data?.forceSwitch && lastPinnedSwitchAtMs > 0 && nowMs - lastPinnedSwitchAtMs < cooldownMs) {
+          blockedReason = 'pin_cooldown';
+        } else {
+          const sw = await clashNodeSwitcher({
+            controllerUrl: inspect.url,
+            secret: secretUsed,
+            groupName: inspect.selectedGroup.name,
+            nodeName: bench.bestNode.name,
+          });
+          if (sw.ok) {
+            switched = true;
+            switchedTo = bench.bestNode.name;
+            lastPinnedSwitchAtMs = nowMs;
+            lastPinnedNode = bench.bestNode.name;
+            lastPinnedGroup = inspect.selectedGroup.name;
+          } else {
+            blockedReason = sw.error || 'switch_failed';
+          }
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      detected: true,
+      authorized: true,
+      url: inspect.url,
+      mode: inspect.mode,
+      isGlobalMode: inspect.isGlobalMode,
+      nodeMode: netCfg.nodeMode,
+      isolatedGroups: inspect.isolatedGroups.map((g) => ({ name: g.name, now: g.now, nodeCount: g.nodeCount })),
+      selectedGroup: {
+        name: inspect.selectedGroup.name,
+        now: switched ? switchedTo : inspect.selectedGroup.now,
+        nodeCount: inspect.selectedGroup.nodeCount,
+      },
+      benchmark: bench,
+      switched,
+      switchedTo,
+      blockedReason,
+    };
+  });
+
   register('POST', '/api/quota/statusline/install', async () => {
     const res = await installOfficialStatusLineHook(resolvedPaths);
     if (!res.ok) {
@@ -2370,6 +2604,8 @@ export function createMonitorHandlers({
       boost: normalizeBoostConfig(prefs.boost),
       proxy,
       proxyStatus,
+      geminiNet: sanitizePublicGeminiNetConfig(prefs.geminiNet),
+      geminiWarmStatus: geminiWarmKeeper?.getStatus?.() || null,
       quotaCompliance,
       prompts: [...BUILTIN_PRESETS, ...customPresets],
       themeState: {
@@ -3966,6 +4202,39 @@ export async function startSidecarServer({
     getAntiBanPolicy: (p) => getAntiBanPolicy(p),
   });
 
+  const sharedGeminiWarmKeeper = createGeminiWarmKeeper({
+    resolveProxyUrl: async () => {
+      try {
+        const prefs = await storage.getPrefs();
+        const eff = resolveEffectiveProxySpec(
+          { ...normalizeProxyConfig(prefs.proxy), enabled: true },
+          { fresh: false },
+        );
+        return eff.url || '';
+      } catch {
+        return '';
+      }
+    },
+  });
+
+  const syncGeminiWarmKeeper = async () => {
+    if (skipWorker || !leaderLease.isLeader()) {
+      sharedGeminiWarmKeeper.stop();
+      return;
+    }
+    try {
+      const prefs = await storage.getPrefs();
+      const netCfg = normalizeGeminiNetConfig(prefs.geminiNet);
+      if (netCfg.warmKeepAlive) {
+        sharedGeminiWarmKeeper.start({ intervalSec: netCfg.warmIntervalSec });
+      } else {
+        sharedGeminiWarmKeeper.stop();
+      }
+    } catch {
+      // Non-fatal warm keeper sync error
+    }
+  };
+
   const sharedMemoryManager = createMemoryManager({
     paths,
     storage,
@@ -3993,6 +4262,7 @@ export async function startSidecarServer({
     cdpBridge,
     quotaClient: sharedQuotaClient,
     quotaAutoResumeWatcher: sharedQuotaAutoResume,
+    geminiWarmKeeper: sharedGeminiWarmKeeper,
     accountManager: sharedAccountManager,
     memoryManager: sharedMemoryManager,
     getWorkerPid: () => worker.getPid?.() || 0,
@@ -4202,8 +4472,10 @@ export async function startSidecarServer({
     if (skipWorker) return;
     if (becameLeader) {
       sharedQuotaAutoResume.start();
+      void syncGeminiWarmKeeper();
     } else {
       sharedQuotaAutoResume.stop();
+      sharedGeminiWarmKeeper.stop();
     }
     if (!startupHostEnv.hasWindowsHost) return;
     if (becameLeader) {
@@ -4212,14 +4484,17 @@ export async function startSidecarServer({
       void runLeaderStartupSync();
     } else {
       sharedQuotaAutoResume.stop();
+      sharedGeminiWarmKeeper.stop();
       sharedAccountManager.stopLifecycleWatcher();
       sharedMemoryManager.stopAutoGuard();
+      sharedGeminiWarmKeeper.stop();
       cdpBridge.relinquish?.();
     }
   };
 
   if (!skipWorker && leaderLease.isLeader()) {
     sharedQuotaAutoResume.start();
+    void syncGeminiWarmKeeper();
   }
 
   if (!skipWorker && startupHostEnv.hasWindowsHost) {
@@ -4250,6 +4525,7 @@ export async function startSidecarServer({
       clearTimeout(activeViewTimer);
       sharedAccountManager.stopLifecycleWatcher();
       sharedMemoryManager.stopAutoGuard();
+      sharedGeminiWarmKeeper.stop();
       if (companionWatchdogTimer) {
         clearInterval(companionWatchdogTimer);
         companionWatchdogTimer = null;
