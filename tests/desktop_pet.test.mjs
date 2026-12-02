@@ -754,6 +754,29 @@ test('desktop_pet downloadable catalog: lightweight preview placeholder, SHA-256
   const bundle = await buildFrontendBundle(FRONTEND_DIR);
   assert.equal(bundle.includes('api/ext/pet/catalog-preview'), true);
   assert.equal(bundle.includes('/api/pet/catalog/download'), true);
+
+  // 8. proxyAwareFetch reports GitHub (never Google) and soft-router/TUN-friendly wording on direct errors
+  const { proxyAwareFetch } = await import('../sidecars/agy_monitor/backend/accounts.mjs');
+  await assert.rejects(
+    () =>
+      proxyAwareFetch(
+        'https://release-assets.githubusercontent.com/github-production-release-asset/test.zip',
+        { timeoutMs: 2500 },
+        {
+          env: {},
+          platform: 'linux',
+          fetch: async () => {
+            throw Object.assign(new Error('fetch failed'), {
+              cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+            });
+          },
+        },
+      ),
+    (err) => {
+      const msg = String(err?.message || '');
+      return msg.includes('GitHub 服务') && !msg.includes('Google') && !msg.includes('未检测到系统代理');
+    },
+  );
 });
 
 test('AgyDesktopPet.cs Issue #7 RAM, lazy track LRU, timer throttling & frozen brush optimizations', () => {

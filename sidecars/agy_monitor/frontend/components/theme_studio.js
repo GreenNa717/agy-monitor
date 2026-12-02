@@ -612,6 +612,7 @@ export function createThemeStudio({
   t,
   onThemeApplied,
   onLanguageChange,
+  onUiStyleChange,
   onToast,
 } = {}) {
   const palettesRow = document.getElementById("themePalettesRow");
@@ -646,6 +647,7 @@ export function createThemeStudio({
   const fitBtns = document.querySelectorAll("[data-wp-fit]");
 
   const themeAntiBanBanner = document.getElementById("themeAntiBanBanner");
+  const uiStyleSelector = document.getElementById("uiStyleSelector");
   const languageSectionEl = document.querySelector(".theme-language-section");
   const languageSelector = document.getElementById("languageSelector");
   const hostThemeSyncBadge = document.getElementById("hostThemeSyncBadge");
@@ -716,6 +718,7 @@ export function createThemeStudio({
     dim: 0,
     radius: 10,
     fit: "cover",
+    uiStyle: "minimal",
     // Read-only host bridge state: no host config is ever written.
     hostThemeSynced: false,
     hostIsLight: null,
@@ -789,6 +792,7 @@ export function createThemeStudio({
     dim: state.dim,
     radius: state.radius,
     fit: state.fit,
+    uiStyle: state.uiStyle === "classic" ? "classic" : "minimal",
   });
 
   const renderBackdropCompanion = () => {
@@ -1287,6 +1291,17 @@ export function createThemeStudio({
     rootStyle.setProperty("--foreground", "var(--text-primary)");
     rootStyle.setProperty("color-scheme", canvasIsLight ? "light" : "dark");
     document.documentElement.classList.toggle("is-light-canvas", canvasIsLight);
+    const resolvedUiStyle = state.uiStyle === "classic" ? "classic" : "minimal";
+    document.documentElement.setAttribute("data-ui-style", resolvedUiStyle);
+    document.documentElement.classList.toggle("ui-minimal", resolvedUiStyle === "minimal");
+    document.documentElement.classList.toggle("ui-classic", resolvedUiStyle === "classic");
+    if (uiStyleSelector) {
+      uiStyleSelector.querySelectorAll("[data-ui-style]").forEach((btn) => {
+        const isCurrent = btn.getAttribute("data-ui-style") === resolvedUiStyle;
+        btn.classList.toggle("is-active", isCurrent);
+        btn.setAttribute("aria-selected", String(isCurrent));
+      });
+    }
 
     if (workspaceWallpaperLayer) {
       const bd = state.backdropStatus || {};
@@ -1308,22 +1323,43 @@ export function createThemeStudio({
             (hostMode === "cdp" && (Boolean(cdp.styleApplied) || Boolean(cdp.connected))))
       );
       const isSharedWithHost = sharedWithHostBackdrop || sharedWithHostCss;
+      const parseVerTuple = (v) =>
+        String(v || "")
+          .split(".")
+          .map((n) => parseInt(n, 10) || 0);
+      const nhVer = parseVerTuple(nh.heartbeat?.version || nh.version);
+      const hostHasNativeFullscreenCover = Boolean(
+        sharedWithHostCss &&
+          ((hostMode === "cdp" && Boolean(cdp.styleApplied)) ||
+            (hostMode === "inject" &&
+              Boolean(nh.heartbeat?.wallpaperAlive) &&
+              (nhVer[0] > 2 || (nhVer[0] === 2 && (nhVer[1] > 3 || (nhVer[1] === 3 && nhVer[2] >= 7))))))
+      );
+      const isFullscreenFallback = Boolean(
+        sharedWithHostCss &&
+          !hostHasNativeFullscreenCover &&
+          document.body?.classList?.contains("is-fullscreen-console")
+      );
       const dimFrac = state.dim / 100;
       const blendFrac = state.hostBlendPct / 100;
+      const fallbackVeilPct = Math.round(Math.max(28, Math.min(96, (1 - (1 - dimFrac) * blendFrac) * 100)));
       const panelVeilPct =
-        wpUrl && state.backdropEnabled && !isSharedWithHost
-          ? Math.round(Math.max(28, Math.min(96, (1 - (1 - dimFrac) * blendFrac) * 100)))
+        wpUrl && state.backdropEnabled && (!isSharedWithHost || isFullscreenFallback)
+          ? fallbackVeilPct
           : 0;
       const hostSurfaceAlphaPct = Math.round(Math.max(58, Math.min(92, 100 - state.hostBlendPct)));
       rootStyle.setProperty("--panel-surface-veil-pct", `${panelVeilPct}%`);
       rootStyle.setProperty("--host-surface-alpha-pct", `${hostSurfaceAlphaPct}%`);
-      // Drop decoded sidebar wallpaper texture while host wallpaper is shared; restore on exit
-      workspaceWallpaperLayer.style.backgroundImage = isSharedWithHost ? "none" : wpCssUrl;
+      // Drop decoded sidebar wallpaper texture while host wallpaper is shared (only keep during <2.3.7 fullscreen fallback)
+      const dropLocalWallpaper = isSharedWithHost && !isFullscreenFallback;
+      workspaceWallpaperLayer.style.backgroundImage = dropLocalWallpaper ? "none" : wpCssUrl;
       workspaceWallpaperLayer.style.backgroundSize = state.fit;
       document.documentElement.classList.toggle("host-css-shared", sharedWithHostCss);
+      document.documentElement.classList.toggle("host-native-fullscreen-cover", hostHasNativeFullscreenCover);
       document.body.classList.toggle("has-wallpaper", Boolean(wpUrl) && !isSharedWithHost);
       document.body.classList.toggle("host-backdrop-shared", sharedWithHostBackdrop);
       document.body.classList.toggle("host-css-shared", sharedWithHostCss);
+      document.body.classList.toggle("host-native-fullscreen-cover", hostHasNativeFullscreenCover);
     }
 
     if (syncGlobalBtn) {
@@ -1459,6 +1495,9 @@ export function createThemeStudio({
     }
     if (themeState.fit === "cover" || themeState.fit === "contain") {
       state.fit = themeState.fit;
+    }
+    if (themeState.uiStyle === "minimal" || themeState.uiStyle === "classic") {
+      state.uiStyle = themeState.uiStyle;
     }
     if (Array.isArray(themeState.customWallpapers)) {
       state.customWallpapers = themeState.customWallpapers.filter((w) => w && w.id);
@@ -2476,6 +2515,33 @@ export function createThemeStudio({
     cleanups.push(() => btn.removeEventListener("click", onFitClick));
   });
 
+  // Interface style selector (Minimal New vs Classic UI)
+  if (uiStyleSelector) {
+    uiStyleSelector.querySelectorAll("[data-ui-style]").forEach((btn) => {
+      const onUiStyleClick = () => {
+        const nextStyle = btn.getAttribute("data-ui-style") === "classic" ? "classic" : "minimal";
+        if (nextStyle === state.uiStyle) return;
+        mutationSeq += 1;
+        state.uiStyle = nextStyle;
+        applyTheme();
+        onUiStyleChange?.(nextStyle);
+        persistTheme({ silent: true });
+        const styleLabel =
+          nextStyle === "classic"
+            ? tr("theme.uiStyleClassic", "经典旧版", "Classic UI")
+            : tr("theme.uiStyleMinimal", "极简新版", "Minimal New");
+        onToast?.(
+          tr("theme.uiStyleSwitched", "已切换界面风格：{style}", "Switched interface style to: {style}", {
+            style: styleLabel,
+          }),
+          "success"
+        );
+      };
+      btn.addEventListener("click", onUiStyleClick);
+      cleanups.push(() => btn.removeEventListener("click", onUiStyleClick));
+    });
+  }
+
   // Language selector (controls Antigravity host UI via CDP; AGY Console stays fixed in zh-CN)
   if (languageSelector) {
     languageSelector.querySelectorAll("[data-lang]").forEach((btn) => {
@@ -2589,6 +2655,9 @@ export function createThemeStudio({
       renderPaletteChips();
       syncColorPickers();
       renderWallpaperThumbs();
+      applyTheme();
+    },
+    syncFullscreenFallback() {
       applyTheme();
     },
     setTranslator(nextT) {

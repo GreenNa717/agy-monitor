@@ -200,6 +200,9 @@ export function createSessionsHub({
   const unreadCountEl = document.getElementById("unreadSessionsCount");
   const recentCountEl = document.getElementById("recentSessionsCount");
   const favoriteCountEl = document.getElementById("favoriteSessionsCount");
+  const minimalActiveUnreadCountEl = document.getElementById("minimalActiveUnreadCount");
+  const sessionsColLeftEl = document.getElementById("sessionsColLeft");
+  const sessionsColRightEl = document.getElementById("sessionsColRight");
   const favoriteAddWrap = document.getElementById("favoriteAddWrap");
   const favoriteAddBtn = document.getElementById("favoriteAddBtn");
   const favoriteAddDropdown = document.getElementById("favoriteAddDropdown");
@@ -764,6 +767,21 @@ export function createSessionsHub({
     if (unreadCountEl) unreadCountEl.textContent = String(unreadItems.length);
     if (recentCountEl) recentCountEl.textContent = String(recentItems.length);
     if (favoriteCountEl) favoriteCountEl.textContent = String(favoriteItems.length);
+    if (minimalActiveUnreadCountEl) {
+      minimalActiveUnreadCountEl.textContent = String(activeItems.length + unreadItems.length);
+    }
+    if (sessionsColLeftEl) {
+      sessionsColLeftEl.classList.toggle("has-active", activeItems.length > 0);
+      sessionsColLeftEl.classList.toggle("has-unread", unreadItems.length > 0);
+    }
+    if (sessionsColRightEl) {
+      sessionsColRightEl.classList.toggle("has-favorites", favoriteItems.length > 0);
+      sessionsColRightEl.classList.toggle("has-recent", recentItems.length > 0);
+    }
+    activeListEl.classList.toggle("is-empty", activeItems.length === 0);
+    unreadListEl.classList.toggle("is-empty", unreadItems.length === 0);
+    recentListEl.classList.toggle("is-empty", recentItems.length === 0);
+    favoriteListEl.classList.toggle("is-empty", favoriteItems.length === 0);
 
     if (activeItems.length === 0) {
       renderEmptyTip(activeListEl, tr("sessions.emptyActive", "暂无运行中会话"));

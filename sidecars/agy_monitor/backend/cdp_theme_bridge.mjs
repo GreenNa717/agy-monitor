@@ -377,7 +377,12 @@ export function isAntigravityAppTarget(target) {
     lowTitle === 'antigravity monitor' ||
     lowTitle === 'agy 控制台' ||
     pathOnly.includes('agy_monitor') ||
-    pathOnly.includes('agy-monitor')
+    pathOnly.includes('agy-monitor') ||
+    pathOnly.includes('/browser-overlay') ||
+    pathOnly.includes('/browser/') ||
+    pathOnly.includes('/overlay') ||
+    pathOnly.includes('/webview') ||
+    pathOnly.includes('/preview')
   ) {
     return false;
   }

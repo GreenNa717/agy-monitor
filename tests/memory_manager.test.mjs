@@ -479,7 +479,7 @@ test('host deep memory slimming: Go/GPU/V8 config, zero-invasive Go env commands
     await fs.writeFile(
       env.paths.nativeHudStatusFile,
       JSON.stringify({
-        version: '2.3.2',
+        version: '2.3.3',
         pid: 1234,
         mountedCount: 1,
         hostSlimActive: false,
@@ -585,6 +585,92 @@ test('host deep memory slimming: Go/GPU/V8 config, zero-invasive Go env commands
     const frontendDir = fileURLToPath(new URL('../sidecars/agy_monitor/frontend', import.meta.url));
     const bundle = await buildFrontendBundle(frontendDir);
     assert.equal(bundle.includes('memHostSlimToggle'), true);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('auto memory guard bypasses 10-min normal cooldown under emergency multi-browser / 97% RAM pressure', async () => {
+  const env = await makeTempEnv();
+  try {
+    await env.storage.updatePrefs({
+      memoryGuard: { autoTrimEnabled: true, thresholdMb: 1800, intervalMin: 10 },
+    });
+    let trimCalls = 0;
+    let currentSnap = {
+      ok: true,
+      ts: Date.now(),
+      supportedScope: 'full-windows',
+      system: { totalMb: 16384, availableMb: 4200, loadPct: 74 },
+      processes: [
+        { pid: 100, ppid: 1, name: 'Antigravity', hasMainWindow: true, privateWsMb: 500, workingSetMb: 550, privateCommitMb: 700, uptimeSec: 300 },
+        { pid: 101, ppid: 100, name: 'Antigravity', hasMainWindow: false, privateWsMb: 1500, workingSetMb: 1600, privateCommitMb: 1900, uptimeSec: 300 },
+      ],
+    };
+    const mgr = createMemoryManager({
+      paths: env.paths,
+      storage: env.storage,
+      driver: {
+        captureSnapshot: async () => currentSnap,
+        trimMemory: async () => {
+          trimCalls += 1;
+          return {
+            ok: true,
+            trimmedCount: currentSnap.processes.length,
+            failedCount: 0,
+            beforeTotalPrivateWsMb: 2000,
+            afterTotalPrivateWsMb: 1200,
+            freedMb: 800,
+            snapshot: currentSnap,
+          };
+        },
+      },
+    });
+
+    // 1. First normal threshold trigger succeeds
+    const t0 = Date.now();
+    const r1 = await mgr.runAutoGuardTick({ nowMs: t0 });
+    assert.equal(r1.triggered, true);
+    assert.equal(r1.emergency, false);
+    assert.equal(trimCalls, 1);
+
+    // 2. 60s later under non-emergency load (74% RAM) -> still blocked by 10-min normal cooldown
+    const r2 = await mgr.runAutoGuardTick({ nowMs: t0 + 60_000 });
+    assert.equal(r2.triggered, false);
+    assert.equal(r2.reason, 'cooldown');
+    assert.equal(trimCalls, 1);
+
+    // 3. 15s later under 97% RAM emergency -> still obeys 45s anti-thrash emergency cooldown
+    currentSnap = {
+      ok: true,
+      ts: Date.now(),
+      supportedScope: 'full-windows',
+      system: { totalMb: 16384, availableMb: 331, loadPct: 97 },
+      processes: [
+        { pid: 100, ppid: 1, name: 'Antigravity', hasMainWindow: true, privateWsMb: 68, workingSetMb: 80, privateCommitMb: 250, uptimeSec: 600 },
+        ...Array.from({ length: 28 }, (_, i) => ({
+          pid: 200 + i,
+          ppid: 100,
+          name: 'Antigravity',
+          hasMainWindow: false,
+          privateWsMb: 100,
+          workingSetMb: 120,
+          privateCommitMb: 155,
+          uptimeSec: 120,
+        })),
+      ],
+    };
+    const r3 = await mgr.runAutoGuardTick({ nowMs: t0 + 15_000 });
+    assert.equal(r3.triggered, false);
+    assert.equal(r3.reason, 'cooldown');
+
+    // 4. 60s later under 97% RAM + 28 browser renderers -> bypasses 10-min cooldown and trims immediately!
+    const r4 = await mgr.runAutoGuardTick({ nowMs: t0 + 60_000 });
+    assert.equal(r4.triggered, true);
+    assert.equal(r4.emergency, true);
+    assert.equal(trimCalls, 2);
+    assert.equal(r4.result.status.autoGuardStats.autoRunCount, 2);
+    assert.equal(r4.result.status.autoGuardStats.emergencyAutoCount, 1);
   } finally {
     await env.cleanup();
   }

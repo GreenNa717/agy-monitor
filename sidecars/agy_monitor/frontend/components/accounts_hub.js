@@ -381,6 +381,7 @@ export function createAccountsHub({
   const addGroupSubmitBtn = document.getElementById("accAddGroupSubmitBtn");
   const addGroupCancelBtn = document.getElementById("accAddGroupCancelBtn");
   const filterBarEl = document.getElementById("accFilterBar");
+  const viewCycleBtnEl = document.getElementById("accViewCycleBtn");
   const filterGroupEl = document.getElementById("accFilterGroup");
   const filterCountAllEl = document.getElementById("accFilterCountAll");
   const filterCountHealthyEl = document.getElementById("accFilterCountHealthy");
@@ -1761,6 +1762,57 @@ export function createAccountsHub({
       }
     });
   }
+
+  const ACC_VIEW_STORAGE_KEY = "agy_acc_view_mode";
+  const ACC_VIEW_ORDER = ["list", "card", "compact"];
+  const ACC_VIEW_LABELS = { list: "条形", card: "卡片", compact: "小卡片" };
+  let accViewMode = "list";
+  try {
+    const savedView = typeof window !== "undefined" ? window.localStorage?.getItem?.(ACC_VIEW_STORAGE_KEY) : "";
+    if (savedView === "list" || savedView === "card" || savedView === "compact") {
+      accViewMode = savedView;
+    }
+  } catch {
+    accViewMode = "list";
+  }
+
+  function applyAccViewMode(nextMode, { persist = false } = {}) {
+    const mode = nextMode === "card" || nextMode === "compact" ? nextMode : "list";
+    accViewMode = mode;
+    if (listEl) {
+      listEl.setAttribute("data-acc-view", mode);
+      listEl.classList.toggle("is-view-list", mode === "list");
+      listEl.classList.toggle("is-view-card", mode === "card");
+      listEl.classList.toggle("is-view-compact", mode === "compact");
+    }
+    if (viewCycleBtnEl) {
+      const nextIdx = (ACC_VIEW_ORDER.indexOf(mode) + 1) % ACC_VIEW_ORDER.length;
+      const nextKey = ACC_VIEW_ORDER[nextIdx];
+      viewCycleBtnEl.setAttribute("data-acc-view", mode);
+      viewCycleBtnEl.title = `当前：${ACC_VIEW_LABELS[mode]}视图（点击切换为${ACC_VIEW_LABELS[nextKey]}视图）`;
+      viewCycleBtnEl.setAttribute("aria-label", viewCycleBtnEl.title);
+      viewCycleBtnEl.querySelectorAll(".acc-view-icon").forEach((svg) => {
+        svg.hidden = !svg.classList.contains(`is-${mode}`);
+      });
+    }
+    if (persist) {
+      try {
+        window?.localStorage?.setItem?.(ACC_VIEW_STORAGE_KEY, mode);
+      } catch {
+        // Ignore storage restrictions
+      }
+    }
+  }
+
+  if (viewCycleBtnEl) {
+    const onViewCycleClick = () => {
+      const nextIdx = (ACC_VIEW_ORDER.indexOf(accViewMode) + 1) % ACC_VIEW_ORDER.length;
+      applyAccViewMode(ACC_VIEW_ORDER[nextIdx], { persist: true });
+    };
+    viewCycleBtnEl.addEventListener("click", onViewCycleClick);
+    cleanups.push(() => viewCycleBtnEl.removeEventListener("click", onViewCycleClick));
+  }
+  applyAccViewMode(accViewMode, { persist: false });
 
   function renderAll({ force = true } = {}) {
     if (panelEl) {

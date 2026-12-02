@@ -13,7 +13,6 @@ import {
 import { createContextPie } from "./components/context_pie.js";
 import { createTokenUsage } from "./components/token_usage.js";
 import { createQuotaCards } from "./components/quota_cards.js";
-import { createModelAndPrompt } from "./components/model_and_prompt.js";
 import { createSessionsHub } from "./components/sessions_hub.js";
 import { createRuntimeBar } from "./components/runtime_bar.js";
 import { createMasteryHub } from "./components/mastery_hub.js";
@@ -92,13 +91,37 @@ function findSessionTitle(sessionsHub, convId) {
 
 function initSubnavTabs(cleanups, onTabChange) {
   const entries = [];
+  const gliderEl = document.getElementById("subnavGlider");
+  let activeKey = "general";
+
+  const syncGlider = () => {
+    if (!gliderEl) return;
+    const activeEntry = entries.find((e) => e.key === activeKey);
+    const btn = activeEntry?.btn;
+    if (!btn) {
+      gliderEl.style.opacity = "0";
+      return;
+    }
+    const width = Number(btn.offsetWidth) || 0;
+    const left = Number(btn.offsetLeft) || 0;
+    if (width <= 0) {
+      gliderEl.style.opacity = "0";
+      return;
+    }
+    gliderEl.style.opacity = "1";
+    gliderEl.style.width = `${width}px`;
+    gliderEl.style.transform = `translate3d(${left}px, 0, 0)`;
+  };
+
   const activateTab = (targetKey) => {
+    activeKey = targetKey;
     entries.forEach(({ key, btn, panel }) => {
       const isCurrent = key === targetKey;
       btn.classList.toggle("is-active", isCurrent);
       btn.setAttribute("aria-selected", String(isCurrent));
       if (panel) panel.hidden = !isCurrent;
     });
+    syncGlider();
     onTabChange?.(targetKey);
     const matched = entries.find((e) => e.key === targetKey);
     matched?.onActivate?.();
@@ -110,6 +133,11 @@ function initSubnavTabs(cleanups, onTabChange) {
     const onTabClick = () => activateTab(key);
     btn.addEventListener("click", onTabClick);
     cleanups.push(() => btn.removeEventListener("click", onTabClick));
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(syncGlider);
+    } else {
+      syncGlider();
+    }
   };
 
   const tabs = document.querySelectorAll(".monitor-subnav .subnav-tab");
@@ -119,7 +147,13 @@ function initSubnavTabs(cleanups, onTabChange) {
     registerSubnavTab(key, btn, panel, null);
   });
 
-  return { registerSubnavTab, activateTab };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(syncGlider);
+  } else {
+    syncGlider();
+  }
+
+  return { registerSubnavTab, activateTab, syncGlider };
 }
 
 let activeController = null;
@@ -138,6 +172,12 @@ export function mountMonitorApp() {
   const updateStatusLabel = document.getElementById("updateStatusLabel");
   const repoLinkBtn = document.getElementById("repoLinkBtn");
   const manualRefreshBtn = document.getElementById("manualRefreshBtn");
+  const otherAboutVersionEl = document.getElementById("otherAboutVersion");
+  const otherAboutStatusBadge = document.getElementById("otherAboutStatusBadge");
+  const otherAboutUpdateBtn = document.getElementById("otherAboutUpdateBtn");
+  const otherAboutChangelogBtn = document.getElementById("otherAboutChangelogBtn");
+  const otherAboutStarBtn = document.getElementById("otherAboutStarBtn");
+  const otherAboutIssueBtn = document.getElementById("otherAboutIssueBtn");
   const toastBanner = document.getElementById("toastBanner");
 
   let translator = createTranslator("zh-CN");
@@ -152,7 +192,7 @@ export function mountMonitorApp() {
 
   const updateState = {
     phase: "idle", // idle | checking | latest | available | updating | updated | error
-    currentVersion: "1.1.3",
+    currentVersion: "1.4.0",
     remoteVersion: "",
     remoteSha: "",
     remoteMessage: "",
@@ -252,6 +292,9 @@ export function mountMonitorApp() {
       components.themeStudio?.refreshBackdropStatus?.();
     } else if (tabKey === "other" || tabKey === "boost") {
       void refreshPreferences();
+      if (tabKey === "other") {
+        void components.changelogModal?.syncRemoteReleases?.({ force: false });
+      }
     }
     mountedExtensions.forEach((ext) => ext?.onTabChange?.(tabKey));
   });
@@ -558,7 +601,6 @@ export function mountMonitorApp() {
       // AGY Console UI stays fixed in zh-CN; language setting exclusively controls Antigravity host UI via CDP.
       components.themeStudio?.update(prefs);
       components.themeStudio?.setAntiBanMode?.(abPolicy.blockHostInject);
-      components.modelAndPrompt?.update(prefs);
       components.boostHub?.updateFromPreferences?.(prefs);
       components.otherHub?.updateFromPreferences?.(prefs);
       components.accountsHub?.setAntiBanMode?.(abPolicy.blockAccounts);
@@ -644,7 +686,6 @@ export function mountMonitorApp() {
           if (state.preferences) {
             state.preferences.availableModels = data.availableModels;
           }
-          components.modelAndPrompt?.update({ availableModels: data.availableModels });
         }
 
         if (
@@ -747,23 +788,6 @@ export function mountMonitorApp() {
     },
   });
 
-  components.modelAndPrompt = createModelAndPrompt({
-    apiFetch,
-    t: translator,
-    onPromptChanged: async (resp) => {
-      if (typeof resp?.rulesTokens === "number") {
-        state.configuredRulesTokens = resp.rulesTokens;
-        components.contextPie?.setConfiguredRulesTokens?.(resp.rulesTokens);
-      }
-      await refreshPreferences();
-      if (resp?.rulesTokens !== undefined && state.snapshot?.contextPie?.segments) {
-        state.snapshot.contextPie.segments.rulesAddon = resp.rulesTokens;
-      }
-      refreshSnapshot({ force: true });
-    },
-    onToast: showToast,
-  });
-
   const handleConversationSelected = (session) => {
     const nextId = typeof session === "string" ? session : session?.id;
     if (!nextId) return;
@@ -841,6 +865,16 @@ export function mountMonitorApp() {
     onThemeApplied: (themePayload) => {
       if (state.preferences) {
         state.preferences.themeState = themePayload;
+      }
+    },
+    onUiStyleChange: () => {
+      if (state.snapshot?.tokenUsage) {
+        components.tokenUsage?.update?.(state.snapshot.tokenUsage);
+      }
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => subnav.syncGlider());
+      } else {
+        subnav.syncGlider();
       }
     },
     onLanguageChange: () => {
@@ -935,6 +969,46 @@ export function mountMonitorApp() {
     } else {
       updateStatusLabel.textContent = translator("nav.updateCheck");
       updateStatusBtn.title = updateState.error || "点击检测 GitHub 是否有新版本";
+    }
+
+    if (otherAboutVersionEl) {
+      otherAboutVersionEl.textContent = `v${updateState.currentVersion}`;
+    }
+    if (otherAboutStatusBadge) {
+      otherAboutStatusBadge.classList.remove("is-on", "is-warn", "is-muted");
+      if (updateState.phase === "available" && updateState.hasUpdate) {
+        otherAboutStatusBadge.classList.add("is-warn");
+        otherAboutStatusBadge.textContent = updateState.remoteVersion
+          ? `发现 v${updateState.remoteVersion}`
+          : translator("other.aboutUpdateReady");
+      } else if (updateState.phase === "updated") {
+        otherAboutStatusBadge.classList.add("is-on");
+        otherAboutStatusBadge.textContent = translator("nav.updatedReload");
+      } else if (updateState.phase === "checking" || updateState.phase === "updating") {
+        otherAboutStatusBadge.classList.add("is-muted");
+        otherAboutStatusBadge.textContent =
+          updateState.phase === "updating" ? translator("nav.updating") : translator("nav.updateChecking");
+      } else {
+        otherAboutStatusBadge.classList.add("is-on");
+        otherAboutStatusBadge.textContent = translator("other.aboutLatest");
+      }
+    }
+    if (otherAboutUpdateBtn) {
+      otherAboutUpdateBtn.disabled = updateState.phase === "checking" || updateState.phase === "updating";
+      otherAboutUpdateBtn.classList.toggle("is-primary", updateState.phase === "available" && updateState.hasUpdate);
+      if (updateState.phase === "available" && updateState.hasUpdate) {
+        otherAboutUpdateBtn.textContent = updateState.remoteVersion
+          ? `一键更新 v${updateState.remoteVersion}`
+          : translator("nav.updateAvailable");
+      } else if (updateState.phase === "updated") {
+        otherAboutUpdateBtn.textContent = translator("nav.updatedReload");
+      } else if (updateState.phase === "updating") {
+        otherAboutUpdateBtn.textContent = translator("nav.updating");
+      } else if (updateState.phase === "checking") {
+        otherAboutUpdateBtn.textContent = translator("nav.updateChecking");
+      } else {
+        otherAboutUpdateBtn.textContent = translator("other.aboutCheckUpdate");
+      }
     }
   }
 
@@ -1052,6 +1126,59 @@ export function mountMonitorApp() {
     };
     repoLinkBtn.addEventListener("click", onRepoClick);
     cleanups.push(() => repoLinkBtn.removeEventListener("click", onRepoClick));
+  }
+
+  const openGitHubRepo = (fallbackHref) => {
+    void fetchJson("/api/update/open-repo", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }).catch(() => {
+      if (typeof window !== "undefined" && typeof window.open === "function") {
+        window.open(fallbackHref || "https://github.com/aishadiaodeqishui/agy-monitor", "_blank", "noopener,noreferrer");
+      }
+    });
+  };
+
+  if (otherAboutUpdateBtn) {
+    const onAboutUpdateClick = () => {
+      if (updateState.phase === "checking" || updateState.phase === "updating") return;
+      if (updateState.phase === "available" && updateState.hasUpdate) {
+        void applyPluginUpdateNow();
+      } else if (updateState.phase === "updated" && updateState.needsReload) {
+        if (typeof window !== "undefined" && typeof window.location?.reload === "function") {
+          window.location.reload();
+        }
+      } else {
+        void checkPluginUpdate({ force: true, notify: true });
+      }
+    };
+    otherAboutUpdateBtn.addEventListener("click", onAboutUpdateClick);
+    cleanups.push(() => otherAboutUpdateBtn.removeEventListener("click", onAboutUpdateClick));
+  }
+
+  if (otherAboutChangelogBtn) {
+    const onAboutChangelogClick = () => {
+      components.changelogModal?.open?.();
+    };
+    otherAboutChangelogBtn.addEventListener("click", onAboutChangelogClick);
+    cleanups.push(() => otherAboutChangelogBtn.removeEventListener("click", onAboutChangelogClick));
+  }
+
+  if (otherAboutStarBtn) {
+    const onAboutStarClick = () => openGitHubRepo(repoLinkBtn?.href);
+    otherAboutStarBtn.addEventListener("click", onAboutStarClick);
+    cleanups.push(() => otherAboutStarBtn.removeEventListener("click", onAboutStarClick));
+  }
+
+  if (otherAboutIssueBtn) {
+    const onAboutIssueClick = (e) => {
+      e.preventDefault();
+      if (typeof window !== "undefined" && typeof window.open === "function") {
+        window.open(otherAboutIssueBtn.href, "_blank", "noopener,noreferrer");
+      }
+    };
+    otherAboutIssueBtn.addEventListener("click", onAboutIssueClick);
+    cleanups.push(() => otherAboutIssueBtn.removeEventListener("click", onAboutIssueClick));
   }
 
   if (manualRefreshBtn) {
@@ -1191,11 +1318,31 @@ export function mountMonitorApp() {
     }
   }
 
+  function syncFullscreenCoverClass(rawVp) {
+    const isFull = Boolean(
+      rawVp &&
+      rawVp.visible &&
+      rawVp.outerW > 0 &&
+      rawVp.physW >= Math.round(rawVp.outerW * 0.70)
+    );
+    const prevFull = Boolean(document.body?.classList?.contains("is-fullscreen-console"));
+    if (document.documentElement?.classList) {
+      document.documentElement.classList.toggle("is-fullscreen-console", isFull);
+    }
+    if (document.body?.classList) {
+      document.body.classList.toggle("is-fullscreen-console", isFull);
+    }
+    if (isFull !== prevFull) {
+      components.themeStudio?.syncFullscreenFallback?.();
+    }
+  }
+
   function sendConsoleViewport({ force = false, forceHidden = false } = {}) {
     if (destroyed || typeof apiFetch !== "function") return;
     const rawVp = forceHidden
       ? { visible: false, physW: 0, physH: 0, outerW: 0 }
       : readConsoleViewport();
+    syncFullscreenCoverClass(rawVp);
     const isFullCover = isFullscreenConsoleViewport(rawVp);
     const vp = isFullCover ? rawVp : { visible: false, physW: 0, physH: 0, outerW: rawVp.outerW || 0 };
     syncViewportHeartbeat(vp);
@@ -1271,6 +1418,7 @@ export function mountMonitorApp() {
     };
     const onWindowResize = () => {
       scheduleConsoleViewportReport();
+      subnav.syncGlider();
     };
     const onWindowHide = () => {
       sendConsoleViewport({ force: true, forceHidden: true });

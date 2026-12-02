@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-ui-style="minimal" class="ui-minimal">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -16,6 +16,7 @@
         <!-- 顶部功能导航：通用 / 掌握 / 美化 / 账号 / 其他 -->
         <nav class="monitor-subnav" aria-label="插件功能导航" data-i18n-aria="nav.ariaLabel">
           <div class="subnav-tabs-group" role="tablist">
+            <span class="subnav-glider" id="subnavGlider" aria-hidden="true"></span>
             <button class="subnav-tab is-active" type="button" role="tab" data-subnav="general" aria-selected="true">
               <span data-i18n="nav.general">通用</span>
             </button>
@@ -128,6 +129,11 @@
               <div class="card-header">
                 <h2 class="card-title" data-i18n="pie.title">上下文占用</h2>
                 <div class="window-selector" id="windowSelector">
+                  <div class="window-seg-group" id="windowSegGroup" role="tablist" aria-label="选择上下文窗口大小">
+                    <button class="window-seg-btn" type="button" role="tab" data-window="256k" data-cap="256000" aria-selected="false">256k</button>
+                    <button class="window-seg-btn is-active" type="button" role="tab" data-window="512k" data-cap="512000" aria-selected="true">512k</button>
+                    <button class="window-seg-btn" type="button" role="tab" data-window="1M" data-cap="1000000" aria-selected="false">1M</button>
+                  </div>
                   <button
                     class="card-badge"
                     id="windowBadgeBtn"
@@ -159,22 +165,32 @@
                 </div>
               </div>
 
-              <div class="pie-stage" id="pieStage">
-                <svg class="context-pie-svg" id="contextPieSvg" viewBox="0 0 160 160" width="124" height="124" role="img" aria-label="上下文占用饼图"></svg>
-                <div class="pie-tooltip" id="pieTooltip" role="status" aria-hidden="true">
-                  <div class="pie-tooltip-title">
-                    <span class="pie-tooltip-dot" id="pieTooltipDot"></span>
-                    <span id="pieTooltipLabel"></span>
+              <div class="context-ring-stage">
+                <div class="pie-stage" id="pieStage">
+                  <svg class="context-pie-svg" id="contextPieSvg" viewBox="0 0 160 160" width="136" height="136" role="img" aria-label="上下文占用饼图"></svg>
+                  <div class="pie-center-readout" id="pieCenterReadout" aria-hidden="true">
+                    <span class="pie-center-pct" id="pieCenterPct">0%</span>
+                    <span class="pie-center-cap" id="pieCenterCap">0 / 512k</span>
                   </div>
-                  <div class="pie-tooltip-values">
-                    <span class="pie-tooltip-num" id="pieTooltipCount"></span>
-                    <span class="pie-tooltip-pct" id="pieTooltipPct"></span>
+                  <div class="pie-tooltip" id="pieTooltip" role="status" aria-hidden="true">
+                    <div class="pie-tooltip-title">
+                      <span class="pie-tooltip-dot" id="pieTooltipDot"></span>
+                      <span id="pieTooltipLabel"></span>
+                    </div>
+                    <div class="pie-tooltip-values">
+                      <span class="pie-tooltip-num" id="pieTooltipCount"></span>
+                      <span class="pie-tooltip-pct" id="pieTooltipPct"></span>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div class="context-summary-line" id="contextSummaryLine">0 / 512,000 (0%)</div>
-              <div class="pie-legend" id="pieLegend"></div>
+                <div class="context-summary-line" id="contextSummaryLine">0 / 512,000 (0%)</div>
+                <div class="pie-legend" id="pieLegend"></div>
+              </div>
+              <div class="ctx-remaining-foot" id="ctxRemainingFoot">
+                <span data-i18n="pie.remainingFoot">剩余可用窗口</span>
+                <span class="ctx-remaining-val" id="ctxRemainingVal">512,000 tok</span>
+              </div>
             </section>
 
             <!-- 顶部右侧：各模型 Token 用量 -->
@@ -218,75 +234,25 @@
                 </div>
 
                 <div class="token-models-list" id="tokenModelsList"></div>
-                <div class="quota-cards-strip" id="quotaCardsStrip" aria-label="官方配额余量" data-i18n-aria="quota.ariaLabel"></div>
               </div>
             </section>
-          </div>
-
-          <!-- 配置行：全局系统提示词 -->
-          <div class="config-rows-stack">
-            <!-- 当前系统提示词选择 -->
-            <div class="prompt-selector-row" aria-label="系统提示词配置">
-              <span class="prompt-row-label" data-i18n="prompt.label">全局 Rules 预设</span>
-
-              <div class="prompt-row-controls">
-                <div class="prompt-selector" id="promptSelector">
-                  <button
-                    class="prompt-select-btn"
-                    id="promptSelectBtn"
-                    type="button"
-                    aria-haspopup="listbox"
-                    aria-expanded="false"
-                  >
-                    <span class="prompt-active-info">
-                      <span class="prompt-dot" aria-hidden="true"></span>
-                      <span class="prompt-active-name" id="promptActiveName">官方原版</span>
-                    </span>
-                    <span class="prompt-active-meta">
-                      <span class="prompt-token-tag" id="promptActiveTokens">+0</span>
-                      <svg class="prompt-chevron" width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                        <path d="M4.2 6.2 8 10l3.8-3.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
-                      </svg>
-                    </span>
-                  </button>
-
-                  <div class="prompt-dropdown" id="promptDropdown" role="listbox" aria-label="系统提示词列表" hidden></div>
-                </div>
-
-                <button
-                  class="prompt-import-btn"
-                  id="promptImportBtn"
-                  type="button"
-                  title="导入 .md 文件新增规则预设"
-                  data-i18n-title="prompt.importTitle"
-                >
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path d="M9.5 2.3H4.6A1.5 1.5 0 0 0 3.1 3.8v8.4a1.5 1.5 0 0 0 1.5 1.5h6.8a1.5 1.5 0 0 0 1.5-1.5V5.7L9.5 2.3Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
-                    <path d="M9.3 2.5v3.4h3.4M8 7.5v3.8M6.1 9.4h3.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                  <span data-i18n="prompt.importBtn">导入 .md</span>
-                </button>
-                <button
-                  class="prompt-help-btn"
-                  id="promptHelpBtn"
-                  type="button"
-                  title="格式说明与安全提醒"
-                  aria-label="系统提示词导入说明与安全提醒"
-                  data-i18n-title="prompt.helpTitle"
-                  data-i18n-aria="prompt.helpTitle"
-                >?</button>
-                <input type="file" id="promptMdInput" accept=".md,.markdown,text/markdown" hidden />
-              </div>
+            <div class="quota-footer-bar" id="quotaFooterBar">
+              <div class="quota-cards-strip" id="quotaCardsStrip" aria-label="官方配额余量" data-i18n-aria="quota.ariaLabel"></div>
+              <span class="quota-minimal-source" id="quotaMinimalSource" data-i18n="quota.minimalSourceLocal">本机官方</span>
             </div>
-
-            <div class="inline-feedback" id="promptImportStatus" role="alert" hidden></div>
           </div>
 
-          <!-- 第三行：活动 / 未读 / 最近活动 / 常用会话 -->
+          <!-- 第二行：活动 / 未读 / 最近活动 / 常用会话 -->
           <div class="sessions-section-wrap">
             <div class="sessions-hub-row" id="sessionsHubRow" aria-label="会话总览与常用管理">
+              <div class="sessions-col-left" id="sessionsColLeft">
+                <div class="sessions-minimal-head">
+                  <span data-i18n="sessions.minimalActiveUnread">进行中与待查看</span>
+                  <span class="sessions-minimal-count" id="minimalActiveUnreadCount">0</span>
+                </div>
+                <div class="sessions-minimal-stack">
               <!-- 1. 活动会话 -->
-              <section class="session-group" aria-label="活动会话">
+              <section class="session-group session-group-active" aria-label="活动会话">
                 <div class="session-group-header">
                   <div class="session-group-title-wrap">
                     <span class="session-group-title" data-i18n="sessions.activeTitle">活动会话</span>
@@ -298,7 +264,7 @@
               </section>
 
               <!-- 2. 已完成但未读 -->
-              <section class="session-group" aria-label="已完成但未读">
+              <section class="session-group session-group-unread" aria-label="已完成但未读">
                 <div class="session-group-header">
                   <div class="session-group-title-wrap">
                     <span class="session-group-title" data-i18n="sessions.unreadTitle">已完成未读</span>
@@ -308,9 +274,16 @@
                 </div>
                 <div class="session-list" id="unreadSessionsList"></div>
               </section>
+                </div>
+              </div>
 
+              <div class="sessions-col-right" id="sessionsColRight">
+                <div class="sessions-minimal-head">
+                  <span data-i18n="sessions.minimalFavRecent">常用与最近</span>
+                </div>
+                <div class="sessions-minimal-stack">
               <!-- 3. 最近活动（按完成时间降序） -->
-              <section class="session-group" aria-label="最近活动会话">
+              <section class="session-group session-group-recent" aria-label="最近活动会话">
                 <div class="session-group-header">
                   <div class="session-group-title-wrap">
                     <span class="session-group-title" data-i18n="sessions.recentTitle">最近活动</span>
@@ -340,6 +313,8 @@
                 </div>
                 <div class="session-list" id="favoriteSessionsList"></div>
               </section>
+                </div>
+              </div>
             </div>
             <div class="sessions-feedback-bar" id="sessionsFeedback" role="status" aria-live="polite" hidden></div>
           </div>
@@ -609,6 +584,23 @@
             <span class="antiban-banner-text" data-i18n="theme.antiBanBanner">防封模式已开启：已切换为零侵入「贴背透明」与「旧版浮窗」并还原原版 app.asar，宿主注入与主窗汉化已禁用。</span>
             <button class="antiban-banner-action-btn" id="themeGoToOtherAntiBanBtn" type="button" data-go-antiban-settings data-i18n="other.goToAntiBanBtn">前往「其他」页修改</button>
           </div>
+
+          <!-- 顶部独立一行：界面风格（极简新版 | 经典旧版，新旧两版均置顶） -->
+          <section class="theme-section theme-ui-style-section" id="uiStyleSection" aria-label="界面风格" data-i18n-aria="theme.uiStyleAria">
+            <div class="theme-section-header">
+              <div class="theme-section-title-group">
+                <span class="theme-section-title" data-i18n="theme.uiStyleTitle">界面风格</span>
+                <span class="theme-section-sub" data-i18n="theme.uiStyleSub">极简苹果风与经典原版无损切换</span>
+              </div>
+              <div class="filter-tab-group" id="uiStyleSelector" role="tablist" aria-label="切换界面风格" data-i18n-aria="theme.uiStyleAria">
+                <button class="filter-tab is-active" type="button" role="tab" data-ui-style="minimal" aria-selected="true" data-i18n="theme.uiStyleMinimal">极简新版</button>
+                <button class="filter-tab" type="button" role="tab" data-ui-style="classic" aria-selected="false" data-i18n="theme.uiStyleClassic">经典旧版</button>
+              </div>
+            </div>
+          </section>
+
+          <div class="theme-studio-columns">
+            <div class="theme-col-left">
           <!-- 模块一：色调与自定义方案保存 -->
           <section class="theme-section" aria-label="色调与撞色配置">
             <div class="theme-section-header">
@@ -692,6 +684,21 @@
             </div>
           </section>
 
+          <!-- 模块三：语言设置 -->
+          <section class="theme-section theme-language-section" aria-label="语言设置">
+            <div class="theme-section-header">
+              <div class="theme-section-title-group">
+                <span class="theme-section-title" data-i18n="theme.languageTitle">主窗口语言</span>
+                <span class="theme-section-sub" data-i18n="theme.languageSub">切换 Antigravity 界面语言</span>
+              </div>
+              <div class="filter-tab-group" id="languageSelector" role="tablist" aria-label="Antigravity 宿主界面语言">
+                <button class="filter-tab is-active" type="button" role="tab" data-lang="zh-CN" aria-selected="true">简体中文</button>
+                <button class="filter-tab" type="button" role="tab" data-lang="en" aria-selected="false">English</button>
+              </div>
+            </div>
+          </section>
+            </div>
+            <div class="theme-col-right">
           <!-- 模块二：图片壁纸与氛围参数 -->
           <section class="theme-section" aria-label="图片壁纸设置">
             <div class="theme-section-header">
@@ -877,20 +884,8 @@
               </div>
             </div>
           </section>
-
-          <!-- 模块三：语言设置 -->
-          <section class="theme-section theme-language-section" aria-label="语言设置">
-            <div class="theme-section-header">
-              <div class="theme-section-title-group">
-                <span class="theme-section-title" data-i18n="theme.languageTitle">主窗口语言</span>
-                <span class="theme-section-sub" data-i18n="theme.languageSub">切换 Antigravity 界面语言</span>
-              </div>
-              <div class="filter-tab-group" id="languageSelector" role="tablist" aria-label="Antigravity 宿主界面语言">
-                <button class="filter-tab is-active" type="button" role="tab" data-lang="zh-CN" aria-selected="true">简体中文</button>
-                <button class="filter-tab" type="button" role="tab" data-lang="en" aria-selected="false">English</button>
-              </div>
             </div>
-          </section>
+          </div>
         </div>
 
         <!-- 账号面板：多账号 OAuth 授权 / 导入 / 额度监控 / 安全无感切换 -->
@@ -1045,6 +1040,35 @@
               </button>
             </div>
             <div class="acc-filter-actions">
+              <button
+                class="acc-view-cycle-btn"
+                id="accViewCycleBtn"
+                type="button"
+                data-acc-view="list"
+                title="当前：条形视图（点击切换为卡片视图）"
+                aria-label="切换账号列表视图"
+              >
+                <svg class="acc-view-icon is-list" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+                <svg class="acc-view-icon is-card" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" hidden>
+                  <rect x="2.3" y="2.3" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.35"/>
+                  <rect x="8.9" y="2.3" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.35"/>
+                  <rect x="2.3" y="8.9" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.35"/>
+                  <rect x="8.9" y="8.9" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.35"/>
+                </svg>
+                <svg class="acc-view-icon is-compact" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" hidden>
+                  <rect x="2" y="2.2" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                  <rect x="6.45" y="2.2" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                  <rect x="10.9" y="2.2" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                  <rect x="2" y="6.45" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                  <rect x="6.45" y="6.45" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                  <rect x="10.9" y="6.45" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                  <rect x="2" y="10.7" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                  <rect x="6.45" y="10.7" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                  <rect x="10.9" y="10.7" width="3.1" height="3.1" rx="0.8" fill="currentColor"/>
+                </svg>
+              </button>
               <button class="acc-filter-action-btn is-teal" id="accRenewAtBtn" type="button" title="仅通过 RT 逐一续签所有 AT 过期的账号（不探测额度，低风控）" hidden>
                 <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <path d="M13.3 8a5.3 5.3 0 1 1-1.45-3.65M13.3 2.8v2.7h-2.7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -1064,11 +1088,12 @@
           </div>
 
           <!-- 账号列表 -->
-          <div class="acc-list" id="accList" role="list" aria-label="已保存账号列表"></div>
+          <div class="acc-list is-view-list" id="accList" data-acc-view="list" role="list" aria-label="已保存账号列表"></div>
         </div>
 
-        <!-- 其他面板：紧凑设置项 -->
+        <!-- 其他面板：紧凑设置项 + 项目信息与版本更新流 -->
         <div class="monitor-tab-panel monitor-other-panel" id="panelOther" data-subnav-panel="other" aria-label="其他设置" data-i18n-aria="other.ariaLabel" hidden>
+          <div class="other-settings-grid">
           <!-- 选项零（顶部）：免 TUN 代理（在防封模式「禁中高危 / 极致防封」下禁用） -->
           <section class="other-card is-disabled is-antiban-locked" id="otherProxyCard" aria-label="免 TUN 独立代理" data-i18n-aria="other.proxyAriaLabel">
             <div class="other-card-head">
@@ -1320,6 +1345,55 @@
               aria-label="Antigravity CLI statusLine 配置命令"
               data-i18n-aria="other.slCmdAria"
             />
+          </section>
+          </div>
+
+          <!-- 项目名片、实时版本日志（含更新/回退按钮）与 GitHub Star -->
+          <section class="other-card other-about-card" id="otherAboutCard" aria-label="关于 AGY Console 与版本日志" data-i18n-aria="other.aboutAriaLabel">
+            <div class="other-about-head">
+              <div class="other-about-brand">
+                <div class="other-about-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                    <path d="M12 3.2 4.6 20.4h3l1.6-4h5.6l1.6 4h3L12 3.2Zm-1.7 10.6L12 9.4l1.7 4.4h-3.4Z" fill="currentColor"/>
+                  </svg>
+                </div>
+                <div class="other-about-brand-copy">
+                  <div class="other-about-title-row">
+                    <span class="other-about-name">AGY Console</span>
+                    <span class="other-about-ver" id="otherAboutVersion">v1.4.0</span>
+                    <span class="other-status-pill is-on" id="otherAboutStatusBadge" data-i18n="other.aboutLatest">已是最新</span>
+                  </div>
+                  <span class="other-about-tagline" data-i18n="other.aboutTagline">极简、低开销的 Antigravity 全能遥测、多账号、美化与性能增强控制台</span>
+                </div>
+              </div>
+              <div class="other-about-actions">
+                <button class="theme-pill-btn" id="otherAboutUpdateBtn" type="button" data-i18n="other.aboutCheckUpdate">检查更新</button>
+                <button class="theme-pill-btn" id="otherAboutChangelogBtn" type="button" data-i18n="other.aboutChangelog">更新公告</button>
+              </div>
+            </div>
+
+            <div class="other-inline-changelog" id="otherInlineChangelogList" role="region" aria-label="版本更新日志"></div>
+
+            <div class="other-about-foot">
+              <span class="other-about-star-copy">
+                <span class="other-about-star-icon" aria-hidden="true">★</span>
+                <span data-i18n="other.aboutStarPrompt">如果 AGY Console 帮到了你，欢迎去 GitHub 点个 Star，这是持续打磨的最大动力</span>
+              </span>
+              <div class="other-about-foot-links">
+                <button class="theme-pill-btn is-primary other-star-cta" id="otherAboutStarBtn" type="button">
+                  <span aria-hidden="true">★</span>
+                  <span data-i18n="other.aboutStarBtn">GitHub Star</span>
+                </button>
+                <a
+                  class="theme-pill-btn other-issue-link"
+                  id="otherAboutIssueBtn"
+                  href="https://github.com/aishadiaodeqishui/agy-monitor/issues"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-i18n="other.aboutIssueBtn"
+                >反馈 Issue</a>
+              </div>
+            </div>
           </section>
         </div>
 
@@ -1676,44 +1750,6 @@
         </div>
         <div class="boost-detail-foot">
           <button class="theme-pill-btn is-primary" id="boostDetailToggleBtn" type="button">立即启用</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 弹窗一：系统提示词导入说明与安全警告 -->
-    <div class="modal-overlay" id="promptHelpModal" hidden role="dialog" aria-modal="true" aria-labelledby="promptHelpTitle">
-      <div class="modal-backdrop" id="promptHelpBackdrop" data-modal-close></div>
-      <div class="modal-dialog">
-        <div class="modal-header">
-          <h3 class="modal-title" id="promptHelpTitle" data-i18n="promptModal.title">系统提示词导入说明（.md 格式与安全提醒）</h3>
-          <button class="modal-close-btn" id="promptHelpCloseBtn" type="button" data-modal-close aria-label="关闭" data-i18n-aria="common.close">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </button>
-        </div>
-        <div class="modal-body" id="promptHelpBody">
-          <div class="modal-section">
-            <div class="modal-section-title" data-i18n="promptModal.formatTitle">格式要求</div>
-            <p class="modal-text" data-i18n="promptModal.formatDesc">
-              支持 .md 文件（不超过 24 KB），首行「# 名称」将自动作为预设名。
-            </p>
-          </div>
-          <div class="modal-section">
-            <div class="modal-section-title" data-i18n="promptModal.scopeTitle">生效方式</div>
-            <p class="modal-text" data-i18n="promptModal.scopeDesc">
-              切换后作为附加规则在下一轮对话生效，不会改动官方默认设置。
-            </p>
-          </div>
-          <div class="modal-alert-box">
-            <strong class="modal-alert-title" data-i18n="promptModal.securityTitle">安全提醒</strong>
-            <p class="modal-alert-text" data-i18n="promptModal.securityDesc">
-              请勿导入含伪造系统标签或第三方代理特征的文件，高危内容会被自动拦截。
-            </p>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button class="modal-primary-btn" id="promptHelpOkBtn" type="button" data-modal-close data-i18n="common.gotIt">我知道了</button>
         </div>
       </div>
     </div>

@@ -81,6 +81,27 @@
 
   --font-sans: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+
+  /* Apple Minimalist (极简新版) tokens — all hex literals centralized in :root */
+  --apple-obsidian-bg: #08080a;
+  --apple-obsidian-surface: #111114;
+  --apple-obsidian-elevated: #17171b;
+  --apple-obsidian-control: #1e1e23;
+  --apple-obsidian-ink: #f5f5f7;
+  --apple-obsidian-sub: #98989f;
+  --apple-obsidian-dim: #63636a;
+  --apple-porcelain-bg: #f5f5f7;
+  --apple-porcelain-surface: #ffffff;
+  --apple-porcelain-elevated: #ececf0;
+  --apple-porcelain-control: #e5e5ea;
+  --apple-porcelain-ink: #1d1d1f;
+  --apple-porcelain-sub: #6e6e73;
+  --apple-porcelain-dim: #86868b;
+  --apple-green: #30d158;
+  --apple-blue: #0a84ff;
+  --apple-amber: #ff9f0a;
+  --apple-red: #ff453a;
+  --apple-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 *,
@@ -211,6 +232,25 @@ body.host-css-shared .host-boundary-card {
 body.host-css-shared .workspace-wallpaper-layer {
   display: none !important;
   opacity: 0 !important;
+}
+
+/* Fallback fullscreen occlusion ONLY when host engine < 2.3.7 lacks native fullscreen-cover:
+   paints opaque wallpaper + matching veil inside the iframe so underlying chat never bleeds through.
+   When host >= 2.3.7 is active (.host-native-fullscreen-cover), iframe stays transparent and seamlessly
+   shares the host's continuous fullscreen-cover wallpaper without any black cut-out. */
+html.host-css-shared.is-fullscreen-console:not(.host-native-fullscreen-cover),
+body.host-css-shared.is-fullscreen-console:not(.host-native-fullscreen-cover) {
+  background: var(--bg-canvas) !important;
+  background-color: var(--bg-canvas) !important;
+}
+
+body.host-css-shared.is-fullscreen-console:not(.host-native-fullscreen-cover) .right-pane-canvas {
+  background: color-mix(in srgb, var(--bg-canvas) var(--panel-surface-veil-pct, 55%), transparent) !important;
+}
+
+body.host-css-shared.is-fullscreen-console:not(.host-native-fullscreen-cover) .workspace-wallpaper-layer {
+  display: block !important;
+  opacity: var(--wallpaper-opacity) !important;
 }
 
 .right-pane-canvas {
@@ -11589,4 +11629,3064 @@ body.is-antiban-accounts-locked .subnav-tab[data-subnav="accounts"] {
   font-size: 10.5px;
   line-height: 1.48;
   color: var(--text-secondary);
+}
+
+/* ========== 双风格共用结构辅助类（经典旧版完全无感兼容） ========== */
+.subnav-glider,
+.window-seg-group,
+.pie-center-readout,
+.ctx-remaining-foot,
+.legend-short-label,
+.legend-value,
+.pie-ring-group,
+.quota-minimal-track,
+.quota-minimal-readout,
+.quota-minimal-source,
+.sessions-minimal-head {
+  display: none;
+}
+
+.subnav-glider {
+  pointer-events: none;
+}
+
+.context-ring-stage,
+.sessions-col-left,
+.sessions-col-right,
+.sessions-minimal-stack,
+.theme-studio-columns,
+.theme-col-left,
+.theme-col-right,
+.other-settings-grid {
+  display: contents;
+}
+
+/* 经典旧版兼容：quotaFooterBar 落在右列底部并与左列等高 */
+html.ui-classic .dashboard-top-grid .context-pie-card {
+  grid-row: 1 / span 2;
+}
+
+html.ui-classic .quota-footer-bar {
+  grid-column: 2;
+  display: block;
+}
+
+html.ui-classic .quota-footer-bar[hidden] {
+  display: none !important;
+}
+
+/* 账号页视图模式循环圆形图标按钮（条形 -> 卡片 -> 小卡片，新旧风格通用） */
+.acc-view-cycle-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-control);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: background 0.18s var(--apple-ease), border-color 0.18s var(--apple-ease), color 0.18s var(--apple-ease), transform 0.15s var(--apple-ease);
+}
+
+.acc-view-cycle-btn:hover {
+  background: var(--bg-control-hover);
+  border-color: var(--border-focus);
+  color: var(--text-strong);
+}
+
+.acc-view-cycle-btn:active {
+  transform: scale(0.9);
+}
+
+.acc-view-icon {
+  display: block;
+}
+
+/* 账号视图 1：条形视图（默认，对齐极简原型单行水平条） */
+.acc-list[data-acc-view="list"] {
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: 7px;
+  align-content: start;
+}
+
+.acc-list[data-acc-view="list"] .acc-item-card {
+  display: grid;
+  grid-template-columns: minmax(210px, 1.15fr) minmax(240px, 1.35fr) auto;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 9px 13px;
+  height: auto;
+}
+
+.acc-list[data-acc-view="list"] .acc-item-top {
+  min-width: 0;
+  margin: 0;
+}
+
+.acc-list[data-acc-view="list"] .acc-item-meta {
+  display: none;
+}
+
+.acc-list[data-acc-view="list"] .acc-quota-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.acc-list[data-acc-view="list"] .acc-quota-cell {
+  padding: 5px 8px;
+  gap: 3px;
+}
+
+.acc-list[data-acc-view="list"] .acc-item-alert {
+  grid-column: 1 / -1;
+}
+
+.acc-list[data-acc-view="list"] .acc-item-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.acc-list[data-acc-view="list"] .acc-act-btn {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.acc-list[data-acc-view="list"] .acc-act-btn:not(.is-switch) > span:not(.acc-toggle-dot) {
+  display: none;
+}
+
+.acc-list[data-acc-view="list"] .acc-act-btn.is-switch {
+  padding: 0 10px;
+}
+
+@container aux-pane (max-width: 720px) {
+  .acc-list[data-acc-view="list"] .acc-item-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .acc-list[data-acc-view="list"] .acc-item-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}
+
+/* 账号视图 2：卡片视图（经典双列完整详情卡片） */
+.acc-list[data-acc-view="card"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 10px;
+}
+
+@container aux-pane (max-width: 600px) {
+  .acc-list[data-acc-view="card"] {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* 账号视图 3：小卡片视图（紧凑三列高密度卡片） */
+.acc-list[data-acc-view="compact"] {
+  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr)) !important;
+  gap: 8px;
+  align-content: start;
+}
+
+.acc-list[data-acc-view="compact"] .acc-item-card {
+  padding: 9px 10px;
+  gap: 7px;
+}
+
+.acc-list[data-acc-view="compact"] .acc-item-meta {
+  display: none;
+}
+
+.acc-list[data-acc-view="compact"] .acc-quota-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+
+.acc-list[data-acc-view="compact"] .acc-quota-cell {
+  padding: 5px 7px;
+  gap: 3px;
+}
+
+.acc-list[data-acc-view="compact"] .acc-item-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.acc-list[data-acc-view="compact"] .acc-act-btn {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 10.5px;
+}
+
+.acc-list[data-acc-view="compact"] .acc-act-btn:not(.is-switch) > span:not(.acc-toggle-dot) {
+  display: none;
+}
+
+.acc-list[data-acc-view="compact"] .acc-act-btn.is-switch {
+  flex: 1 1 auto;
+  justify-content: center;
+  padding: 0 8px;
+}
+
+/* 其他页：AGY Console 品牌与实时版本更新日志卡片（双风格通用基础样式） */
+.other-about-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.other-about-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.other-about-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.other-about-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--text-primary) 8%, var(--bg-control));
+  border: 1px solid var(--border-subtle);
+  color: var(--text-strong);
+}
+
+.other-about-brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.other-about-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.other-about-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+  letter-spacing: -0.01em;
+}
+
+.other-about-ver {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-control);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+}
+
+.other-about-tagline {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.other-about-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.other-inline-changelog {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 2px 2px 2px 0;
+  scrollbar-width: thin;
+}
+
+.other-inline-changelog .changelog-entry.is-inline-compact {
+  padding: 8px 10px;
+  border-radius: calc(var(--ui-radius) - 1px);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-control) 52%, transparent);
+  transition: border-color 0.16s var(--apple-ease), background 0.16s var(--apple-ease);
+}
+
+.other-inline-changelog .changelog-entry.is-inline-compact:hover {
+  border-color: var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-control-hover) 62%, transparent);
+}
+
+.other-inline-changelog .changelog-entry.is-inline-compact .changelog-entry-title {
+  font-size: 11.5px;
+  margin: 4px 0 4px;
+}
+
+.other-inline-changelog .changelog-entry.is-inline-compact .changelog-entry-list {
+  gap: 3px;
+  font-size: 10.5px;
+}
+
+.other-about-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.other-about-star-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.other-about-star-icon {
+  color: var(--apple-amber);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.other-about-foot-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.other-star-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+
+.other-issue-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* ==========================================================================
+   APPLE MINIMALIST UI STYLE (html.ui-minimal)
+   1:1 Obsidian / Porcelain luxury matching approved prototype,
+   strict 100vh single-screen architecture, monochrome precision,
+   3-tier hierarchy, spring micro-interactions, lossless Classic toggle
+   ========================================================================== */
+html.ui-minimal {
+  --m-bg: var(--apple-obsidian-bg);
+  --m-bg-glow: radial-gradient(ellipse 85% 42% at 50% -14%, rgba(255, 255, 255, 0.085), transparent 68%);
+  --m-hero: linear-gradient(180deg, rgba(255, 255, 255, 0.068) 0%, rgba(255, 255, 255, 0.036) 100%);
+  --m-mid: rgba(255, 255, 255, 0.032);
+  --m-foot: rgba(255, 255, 255, 0.022);
+  --m-glass: rgba(255, 255, 255, 0.044);
+  --m-hover: rgba(255, 255, 255, 0.078);
+  --m-strong: rgba(255, 255, 255, 0.11);
+  --m-surface: rgba(255, 255, 255, 0.044);
+  --m-elevated: rgba(255, 255, 255, 0.07);
+  --m-control: rgba(255, 255, 255, 0.06);
+  --m-sheet: color-mix(in srgb, var(--apple-obsidian-surface) 94%, transparent);
+  --m-footer-tint: rgba(0, 0, 0, 0.14);
+
+  --m-edge-hero: rgba(255, 255, 255, 0.125);
+  --m-edge: rgba(255, 255, 255, 0.075);
+  --m-edge-soft: rgba(255, 255, 255, 0.055);
+  --m-border: rgba(255, 255, 255, 0.075);
+  --m-border-strong: rgba(255, 255, 255, 0.14);
+  --m-hair: rgba(255, 255, 255, 0.065);
+  --m-track: rgba(255, 255, 255, 0.085);
+
+  --m-ink: var(--apple-obsidian-ink);
+  --m-sub: var(--apple-obsidian-sub);
+  --m-dim: var(--apple-obsidian-dim);
+  --m-inv: var(--apple-obsidian-bg);
+  --m-pill-active-bg: var(--apple-obsidian-ink);
+  --m-pill-active-ink: var(--apple-obsidian-bg);
+
+  --m-shadow-hero: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 12px 36px rgba(0, 0, 0, 0.24);
+  --m-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --m-shadow-sheet: 0 24px 64px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --m-ring-glow: drop-shadow(0 0 8px rgba(255, 255, 255, 0.22));
+}
+
+html.ui-minimal.is-light-canvas {
+  --m-bg: var(--apple-porcelain-bg);
+  --m-bg-glow: radial-gradient(ellipse 85% 42% at 50% -14%, rgba(255, 255, 255, 1), transparent 70%);
+  --m-hero: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.88) 100%);
+  --m-mid: rgba(255, 255, 255, 0.72);
+  --m-foot: rgba(255, 255, 255, 0.56);
+  --m-glass: rgba(255, 255, 255, 0.78);
+  --m-hover: rgba(255, 255, 255, 0.96);
+  --m-strong: rgba(0, 0, 0, 0.065);
+  --m-surface: rgba(255, 255, 255, 0.82);
+  --m-elevated: rgba(255, 255, 255, 0.94);
+  --m-control: rgba(0, 0, 0, 0.045);
+  --m-sheet: color-mix(in srgb, var(--apple-porcelain-surface) 96%, transparent);
+  --m-footer-tint: rgba(0, 0, 0, 0.02);
+
+  --m-edge-hero: rgba(0, 0, 0, 0.085);
+  --m-edge: rgba(0, 0, 0, 0.06);
+  --m-edge-soft: rgba(0, 0, 0, 0.045);
+  --m-border: rgba(0, 0, 0, 0.06);
+  --m-border-strong: rgba(0, 0, 0, 0.14);
+  --m-hair: rgba(0, 0, 0, 0.06);
+  --m-track: rgba(0, 0, 0, 0.075);
+
+  --m-ink: var(--apple-porcelain-ink);
+  --m-sub: var(--apple-porcelain-sub);
+  --m-dim: var(--apple-porcelain-dim);
+  --m-inv: var(--apple-porcelain-surface);
+  --m-pill-active-bg: var(--apple-porcelain-ink);
+  --m-pill-active-ink: var(--apple-porcelain-surface);
+
+  --m-shadow-hero: inset 0 1px 0 rgba(255, 255, 255, 1), 0 6px 24px rgba(0, 0, 0, 0.045);
+  --m-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 10px rgba(0, 0, 0, 0.025);
+  --m-shadow-sheet: 0 20px 54px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --m-ring-glow: none;
+}
+
+html.ui-minimal body:not(.has-wallpaper):not(.host-css-shared),
+html.ui-minimal body:not(.has-wallpaper):not(.host-css-shared) .aux-pane-shell,
+html.ui-minimal body:not(.has-wallpaper):not(.host-css-shared) .right-pane-canvas {
+  background: var(--m-bg-glow), var(--m-bg) !important;
+  color: var(--m-ink) !important;
+}
+
+html.ui-minimal body.has-wallpaper,
+html.ui-minimal body.host-css-shared {
+  --m-glass: color-mix(in srgb, var(--apple-obsidian-surface) 30%, transparent);
+  --m-hero: linear-gradient(180deg, color-mix(in srgb, var(--apple-obsidian-surface) 36%, transparent) 0%, color-mix(in srgb, var(--apple-obsidian-surface) 26%, transparent) 100%);
+  --m-mid: color-mix(in srgb, var(--apple-obsidian-surface) 28%, transparent);
+  --m-foot: color-mix(in srgb, var(--apple-obsidian-surface) 24%, transparent);
+  --m-surface: color-mix(in srgb, var(--apple-obsidian-surface) 30%, transparent);
+  --m-elevated: color-mix(in srgb, var(--apple-obsidian-elevated) 38%, transparent);
+  --m-control: rgba(255, 255, 255, 0.08);
+  --m-footer-tint: rgba(0, 0, 0, 0.12);
+}
+
+html.ui-minimal.is-light-canvas body.has-wallpaper,
+html.ui-minimal.is-light-canvas body.host-css-shared {
+  --m-glass: color-mix(in srgb, var(--apple-porcelain-surface) 60%, transparent);
+  --m-hero: linear-gradient(180deg, color-mix(in srgb, var(--apple-porcelain-surface) 68%, transparent) 0%, color-mix(in srgb, var(--apple-porcelain-surface) 56%, transparent) 100%);
+  --m-mid: color-mix(in srgb, var(--apple-porcelain-surface) 56%, transparent);
+  --m-foot: color-mix(in srgb, var(--apple-porcelain-surface) 50%, transparent);
+  --m-surface: color-mix(in srgb, var(--apple-porcelain-surface) 60%, transparent);
+  --m-elevated: color-mix(in srgb, var(--apple-porcelain-elevated) 66%, transparent);
+  --m-control: rgba(0, 0, 0, 0.05);
+  --m-footer-tint: rgba(255, 255, 255, 0.2);
+}
+
+/* 壁纸模式下，外层卡片统一柔和毛玻璃，内嵌子卡改为轻透亮面（绝不二次叠黑块） */
+html.ui-minimal body.has-wallpaper .runtime-telemetry-row,
+html.ui-minimal body.host-css-shared .runtime-telemetry-row,
+html.ui-minimal body.has-wallpaper .acc-toolbar-card,
+html.ui-minimal body.host-css-shared .acc-toolbar-card,
+html.ui-minimal body.has-wallpaper .acc-summary-card,
+html.ui-minimal body.host-css-shared .acc-summary-card,
+html.ui-minimal body.has-wallpaper .acc-item-card,
+html.ui-minimal body.host-css-shared .acc-item-card,
+html.ui-minimal body.has-wallpaper .boost-toolbar,
+html.ui-minimal body.host-css-shared .boost-toolbar,
+html.ui-minimal body.has-wallpaper .boost-group,
+html.ui-minimal body.host-css-shared .boost-group,
+html.ui-minimal body.has-wallpaper .other-card,
+html.ui-minimal body.host-css-shared .other-card,
+html.ui-minimal body.has-wallpaper .other-about-card,
+html.ui-minimal body.host-css-shared .other-about-card {
+  backdrop-filter: blur(20px) saturate(128%);
+  -webkit-backdrop-filter: blur(20px) saturate(128%);
+}
+
+html.ui-minimal body.has-wallpaper #panelTheme .backdrop-companion-card,
+html.ui-minimal body.host-css-shared #panelTheme .backdrop-companion-card,
+html.ui-minimal body.has-wallpaper #panelMastery .mg-node,
+html.ui-minimal body.host-css-shared #panelMastery .mg-node,
+html.ui-minimal body.has-wallpaper #panelBoost .boost-row,
+html.ui-minimal body.host-css-shared #panelBoost .boost-row,
+html.ui-minimal body.has-wallpaper #panelOther .other-inline-changelog .changelog-entry.is-inline-compact,
+html.ui-minimal body.host-css-shared #panelOther .other-inline-changelog .changelog-entry.is-inline-compact {
+  background: rgba(255, 255, 255, 0.055);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html.ui-minimal body.has-wallpaper #panelMastery .mg-node.is-master,
+html.ui-minimal body.host-css-shared #panelMastery .mg-node.is-master,
+html.ui-minimal body.has-wallpaper #panelBoost .boost-row.is-enabled,
+html.ui-minimal body.host-css-shared #panelBoost .boost-row.is-enabled {
+  background: rgba(255, 255, 255, 0.085);
+}
+
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelTheme .backdrop-companion-card,
+html.ui-minimal.is-light-canvas body.host-css-shared #panelTheme .backdrop-companion-card,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelMastery .mg-node,
+html.ui-minimal.is-light-canvas body.host-css-shared #panelMastery .mg-node,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelBoost .boost-row,
+html.ui-minimal.is-light-canvas body.host-css-shared #panelBoost .boost-row,
+html.ui-minimal.is-light-canvas body.has-wallpaper #panelOther .other-inline-changelog .changelog-entry.is-inline-compact,
+html.ui-minimal.is-light-canvas body.host-css-shared #panelOther .other-inline-changelog .changelog-entry.is-inline-compact {
+  background: rgba(255, 255, 255, 0.44);
+}
+
+html.ui-minimal .monitor-dashboard {
+  padding: 6px 16px 14px;
+  gap: 10px;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* ---------- 顶部单行导航与滑动液态胶囊 ---------- */
+html.ui-minimal .monitor-subnav {
+  flex-wrap: nowrap;
+  padding: 2px 0;
+  gap: 8px;
+  min-height: 36px;
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+  border-bottom: none;
+}
+
+html.ui-minimal .subnav-tabs-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--m-glass);
+  border: 1px solid var(--m-edge);
+  box-shadow: var(--m-shadow-card);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+html.ui-minimal .subnav-glider {
+  display: block;
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: 999px;
+  background: var(--m-pill-active-bg);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  transition: transform 0.36s var(--apple-ease), width 0.36s var(--apple-ease), opacity 0.2s ease;
+  z-index: 0;
+}
+
+html.ui-minimal .subnav-tab {
+  position: relative;
+  z-index: 1;
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--m-sub);
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  transition: color 0.22s var(--apple-ease), transform 0.14s var(--apple-ease);
+}
+
+html.ui-minimal .subnav-tab::after {
+  display: none !important;
+}
+
+html.ui-minimal .subnav-tab:hover {
+  color: var(--m-ink);
+}
+
+html.ui-minimal .subnav-tab:active {
+  transform: scale(0.95);
+}
+
+html.ui-minimal .subnav-tab.is-active {
+  color: var(--m-pill-active-ink);
+  font-weight: 600;
+}
+
+html.ui-minimal body.is-antiban-accounts-locked .subnav-tab[data-subnav="accounts"] {
+  opacity: 0.68;
+}
+
+html.ui-minimal .subnav-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+html.ui-minimal .active-conv-pill {
+  display: none;
+}
+
+html.ui-minimal .follow-mode-btn,
+html.ui-minimal .subnav-memory-btn,
+html.ui-minimal .subnav-update-btn,
+html.ui-minimal .subnav-changelog-btn,
+html.ui-minimal .subnav-repo-btn,
+html.ui-minimal .subnav-refresh-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  box-shadow: var(--m-shadow-card);
+  color: var(--m-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background 0.18s var(--apple-ease), color 0.18s var(--apple-ease), border-color 0.18s var(--apple-ease), transform 0.15s var(--apple-ease);
+}
+
+html.ui-minimal .follow-mode-btn:hover,
+html.ui-minimal .subnav-memory-btn:hover,
+html.ui-minimal .subnav-update-btn:hover,
+html.ui-minimal .subnav-changelog-btn:hover,
+html.ui-minimal .subnav-repo-btn:hover,
+html.ui-minimal .subnav-refresh-btn:hover {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+}
+
+html.ui-minimal .follow-mode-btn:active,
+html.ui-minimal .subnav-memory-btn:active,
+html.ui-minimal .subnav-update-btn:active,
+html.ui-minimal .subnav-changelog-btn:active,
+html.ui-minimal .subnav-repo-btn:active,
+html.ui-minimal .subnav-refresh-btn:active {
+  transform: scale(0.95);
+}
+
+html.ui-minimal .subnav-changelog-btn,
+html.ui-minimal .subnav-repo-btn,
+html.ui-minimal .subnav-refresh-btn {
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  color: var(--m-sub);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html.ui-minimal .subnav-changelog-btn:hover,
+html.ui-minimal .subnav-repo-btn:hover,
+html.ui-minimal .subnav-refresh-btn:hover {
+  color: var(--m-ink);
+}
+
+html.ui-minimal .follow-mode-btn.is-following .follow-mode-dot,
+html.ui-minimal .telemetry-dot {
+  background: var(--apple-green);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--apple-green) 65%, transparent);
+  animation: appleLivePulse 2.4s var(--apple-ease) infinite;
+}
+
+html.ui-minimal .subnav-update-btn.is-latest .subnav-update-dot,
+html.ui-minimal .subnav-update-btn.is-available .subnav-update-dot {
+  background: var(--apple-green);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--apple-green) 60%, transparent);
+}
+
+@keyframes appleLivePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.84); }
+}
+
+@keyframes appleTabReveal {
+  from { opacity: 0; transform: translateY(6px) scale(0.995); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 通用 100vh 面板容器 */
+html.ui-minimal .monitor-tab-panel {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 0;
+  animation: appleTabReveal 0.3s var(--apple-ease);
+}
+
+html.ui-minimal .monitor-tab-panel > * {
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+}
+
+/* ==========================================================================
+   1. 通用页：1:1 复刻三层极简架构（精工单色圆环 + 单色用量 + 全宽配额底栏 + 无框双栏会话）
+   ========================================================================== */
+html.ui-minimal #panelGeneral {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(272px, 1.12fr) minmax(186px, 0.88fr) 82px;
+  gap: 11px;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* Tier 1: 顶部主控雕塑卡片 */
+html.ui-minimal #panelGeneral .dashboard-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.28fr);
+  grid-template-rows: minmax(0, 1fr) 42px;
+  gap: 0;
+  border-radius: 20px;
+  border: 1px solid var(--m-edge-hero);
+  background: var(--m-hero);
+  box-shadow: var(--m-shadow-hero);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  overflow: hidden;
+  min-height: 0;
+}
+
+html.ui-minimal #panelGeneral .dashboard-top-grid:has(.quota-footer-bar[hidden]) {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+html.ui-minimal #panelGeneral .dashboard-top-grid .metric-card {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 16px 20px 13px !important;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelGeneral .dashboard-top-grid .token-usage-card {
+  padding: 0 !important;
+}
+
+html.ui-minimal #panelGeneral .dashboard-top-grid .token-usage-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 16px;
+  bottom: 14px;
+  width: 1px;
+  background: var(--m-hair);
+  z-index: 2;
+}
+
+html.ui-minimal #panelGeneral .card-header {
+  height: 28px;
+  min-height: 28px;
+  margin-bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelGeneral .card-title,
+html.ui-minimal #panelGeneral .card-title-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m-sub);
+  letter-spacing: 0.01em;
+}
+
+/* 上下文窗口 256k / 512k / 1M 行内分段胶囊（替代下拉按钮） */
+html.ui-minimal #panelGeneral #windowBadgeBtn,
+html.ui-minimal #panelGeneral #windowDropdown {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral .window-seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--m-track);
+}
+
+html.ui-minimal #panelGeneral .window-seg-btn {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--m-sub);
+  white-space: nowrap;
+  transition: background 0.2s var(--apple-ease), color 0.2s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral .window-seg-btn:hover {
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .window-seg-btn.is-active {
+  background: var(--m-pill-active-bg);
+  color: var(--m-pill-active-ink);
+  font-weight: 600;
+}
+
+/* 上下文精工单色圆环 + 右侧四行明细 + 底部剩余可用窗口 */
+html.ui-minimal #panelGeneral .context-ring-stage {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+
+html.ui-minimal #panelGeneral .pie-stage {
+  position: relative;
+  width: 124px;
+  height: 124px;
+  margin: 0;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.3s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral .pie-stage:hover {
+  transform: scale(1.03);
+}
+
+html.ui-minimal #panelGeneral .context-pie-svg {
+  width: 124px;
+  height: 124px;
+}
+
+html.ui-minimal #panelGeneral .pie-slice,
+html.ui-minimal #panelGeneral .pie-tooltip,
+html.ui-minimal #panelGeneral #contextSummaryLine {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral .pie-ring-group {
+  display: block;
+}
+
+html.ui-minimal #panelGeneral .pie-ring-track {
+  stroke: var(--m-track);
+}
+
+html.ui-minimal #panelGeneral .pie-ring-arc {
+  stroke: var(--m-ink);
+  filter: var(--m-ring-glow);
+  transition: stroke-dashoffset 0.55s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral .pie-center-readout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  inset: 0;
+  text-align: center;
+  pointer-events: none;
+}
+
+html.ui-minimal #panelGeneral .pie-center-pct {
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1;
+  color: var(--m-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+html.ui-minimal #panelGeneral .pie-center-pct.is-hover-val {
+  font-size: 26px;
+}
+
+html.ui-minimal #panelGeneral .pie-center-cap {
+  font-size: 11px;
+  color: var(--m-dim);
+  margin-top: 5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+html.ui-minimal #panelGeneral #pieLegend {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelGeneral #pieLegend .legend-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  margin: 0;
+  min-width: 0;
+  width: 100%;
+  border-radius: 7px;
+  font-size: 12px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.16s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral #pieLegend .legend-item:hover,
+html.ui-minimal #panelGeneral #pieLegend .legend-item.is-hovered {
+  background: var(--m-hover);
+}
+
+html.ui-minimal #panelGeneral #pieLegend .legend-item[data-slice-id="remaining"],
+html.ui-minimal #panelGeneral #pieLegend .legend-swatch,
+html.ui-minimal #panelGeneral #pieLegend .legend-label {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral #pieLegend .legend-short-label {
+  display: inline;
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelGeneral #pieLegend .legend-item:hover .legend-short-label {
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral #pieLegend .legend-value {
+  display: inline;
+  color: var(--m-ink);
+  font-family: var(--font-mono);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+html.ui-minimal #panelGeneral .ctx-remaining-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 8px;
+  border-top: 1px solid var(--m-hair);
+  font-size: 11px;
+  color: var(--m-dim);
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelGeneral .ctx-remaining-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--m-sub);
+}
+
+/* 右列：模型 Token 用量（纯白极简柱 + 折叠明细） */
+html.ui-minimal #panelGeneral .token-usage-card .token-usage-inner {
+  position: relative;
+  inset: auto;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  padding: 16px 20px 13px !important;
+  display: flex;
+  flex-direction: column;
+}
+
+html.ui-minimal #panelGeneral .token-card-header {
+  height: auto;
+  margin-bottom: 0;
+}
+
+html.ui-minimal #panelGeneral .token-card-title {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+html.ui-minimal #panelGeneral .token-title-bar {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+html.ui-minimal #panelGeneral .token-requests-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  background: transparent;
+  color: var(--m-dim);
+  font-size: 11px;
+  border-radius: 999px;
+}
+
+html.ui-minimal #panelGeneral .token-requests-btn:hover {
+  background: var(--m-hover);
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .token-total-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+html.ui-minimal #panelGeneral .token-total-count {
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  color: var(--m-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+html.ui-minimal #panelGeneral .token-total-cost {
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--m-dim);
+}
+
+html.ui-minimal #panelGeneral .card-title-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+html.ui-minimal #panelGeneral .token-models-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  margin-top: 8px;
+  gap: 5px;
+  padding-right: 2px;
+}
+
+html.ui-minimal #panelGeneral .model-item {
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  transition: background 0.2s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral .model-item.is-expanded {
+  background: var(--m-mid);
+  border: none;
+}
+
+html.ui-minimal #panelGeneral .model-header {
+  padding: 7px 9px;
+  border-radius: 10px;
+  gap: 6px;
+  transition: background 0.18s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral .model-header:hover {
+  background: var(--m-hover);
+}
+
+html.ui-minimal #panelGeneral .model-spark-icon {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral .model-item-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .model-item.is-secondary .model-item-name,
+html.ui-minimal #panelGeneral .model-item.is-tertiary .model-item-name {
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelGeneral .model-item-tokens {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .model-item-cost {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--m-dim);
+}
+
+html.ui-minimal #panelGeneral .model-bar-track {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--m-track);
+}
+
+html.ui-minimal #panelGeneral .model-item.is-primary .model-bar-track {
+  height: 4.5px;
+}
+
+html.ui-minimal #panelGeneral .model-bar-fill {
+  background: var(--m-ink) !important;
+  border-radius: 99px;
+  transition: width 0.55s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral .model-item.is-secondary .model-bar-fill {
+  opacity: 0.5;
+}
+
+html.ui-minimal #panelGeneral .model-item.is-tertiary .model-bar-fill {
+  opacity: 0.28;
+}
+
+html.ui-minimal #panelGeneral .model-details {
+  border-top: none !important;
+  padding: 2px 10px 9px 24px;
+  gap: 5px;
+}
+
+html.ui-minimal #panelGeneral .model-detail-row {
+  font-size: 11px;
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelGeneral .detail-value {
+  font-family: var(--font-mono);
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .detail-rate-pill {
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 6px;
+  height: 16px;
+  line-height: 16px;
+}
+
+html.ui-minimal #panelGeneral .detail-rate-hit {
+  background: color-mix(in srgb, var(--apple-green) 16%, transparent);
+  color: var(--apple-green);
+}
+
+html.ui-minimal #panelGeneral .detail-rate-miss {
+  background: var(--m-track);
+  color: var(--m-ink);
+}
+
+/* 全宽单行单色官方配额底栏 */
+html.ui-minimal #panelGeneral .quota-footer-bar {
+  grid-column: 1 / -1;
+  height: 42px;
+  padding: 0 20px !important;
+  border-top: 1px solid var(--m-hair);
+  background: var(--m-footer-tint);
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+}
+
+html.ui-minimal #panelGeneral .quota-footer-bar[hidden] {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-card {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  margin: 0;
+  border: none !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+  min-width: 0;
+  transition: opacity 0.16s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-card:hover {
+  opacity: 0.88;
+  transform: none;
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-card-head {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-group-dot,
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-card-rows {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-card-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--m-sub);
+  white-space: nowrap;
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-minimal-track {
+  display: block;
+  flex: 1 1 auto;
+  height: 3.5px;
+  border-radius: 99px;
+  background: var(--m-track);
+  overflow: hidden;
+  min-width: 28px;
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-minimal-fill {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--m-ink);
+  transition: width 0.55s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-minimal-readout {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--m-dim);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelGeneral #quotaCardsStrip .quota-minimal-readout strong {
+  color: var(--m-ink);
+  font-weight: 600;
+}
+
+html.ui-minimal #panelGeneral .quota-minimal-source {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--m-dim);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Tier 2: 中层无框双栏单色会话总览（进行中与待查看 | 常用与最近） */
+html.ui-minimal #panelGeneral .sessions-section-wrap {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-mid);
+  box-shadow: var(--m-shadow-card);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  padding: 14px 20px 12px;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelGeneral .sessions-hub-row {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+}
+
+html.ui-minimal #panelGeneral .sessions-col-left {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  padding-right: 16px;
+}
+
+html.ui-minimal #panelGeneral .sessions-col-right {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  padding-left: 16px;
+  border-left: 1px solid var(--m-hair);
+}
+
+html.ui-minimal #panelGeneral .sessions-minimal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--m-dim);
+  letter-spacing: 0.03em;
+  margin-bottom: 7px;
+  flex-shrink: 0;
+  height: 18px;
+}
+
+html.ui-minimal #panelGeneral .sessions-minimal-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--m-dim);
+}
+
+html.ui-minimal #panelGeneral .sessions-minimal-stack {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+html.ui-minimal #panelGeneral .session-group {
+  border: none !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+
+html.ui-minimal #panelGeneral .session-group-favorites {
+  order: -1;
+  position: static !important;
+}
+
+html.ui-minimal #panelGeneral .session-group-header {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral .session-group-favorites .session-group-header {
+  display: flex !important;
+  position: absolute;
+  top: -1px;
+  right: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  z-index: 4;
+}
+
+html.ui-minimal #panelGeneral .session-group-favorites .session-group-title-wrap {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral .favorite-add-btn {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  color: var(--m-dim);
+  background: transparent;
+  border: none;
+}
+
+html.ui-minimal #panelGeneral .favorite-add-btn:hover {
+  background: var(--m-hover);
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .session-list {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto !important;
+  gap: 2px;
+  max-height: none !important;
+  overflow: visible !important;
+}
+
+html.ui-minimal #panelGeneral .sessions-col-left.has-unread #activeSessionsList.is-empty,
+html.ui-minimal #panelGeneral .sessions-col-left.has-active #unreadSessionsList.is-empty,
+html.ui-minimal #panelGeneral .sessions-col-right.has-recent #favoriteSessionsList.is-empty,
+html.ui-minimal #panelGeneral .sessions-col-right.has-favorites #recentSessionsList.is-empty {
+  display: none !important;
+}
+
+html.ui-minimal #panelGeneral .session-row {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: none !important;
+  background: transparent;
+  box-shadow: none;
+  transition: background 0.18s var(--apple-ease), transform 0.18s var(--apple-ease);
+}
+
+html.ui-minimal #panelGeneral .session-row-main,
+html.ui-minimal #panelGeneral .session-main,
+html.ui-minimal #panelGeneral .session-title-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelGeneral .session-folder {
+  max-width: 82px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelGeneral .session-row:hover {
+  background: var(--m-hover) !important;
+  transform: translateX(2px);
+}
+
+html.ui-minimal #panelGeneral .session-row.is-current,
+html.ui-minimal #panelGeneral .session-row.is-active,
+html.ui-minimal #panelGeneral .session-row.is-active-conv {
+  background: var(--m-strong) !important;
+  box-shadow: inset 0 0 0 1px var(--m-edge) !important;
+  border-color: transparent !important;
+}
+
+html.ui-minimal #panelGeneral .session-folder-badge {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  color: var(--m-dim);
+  font-size: 11px;
+}
+
+html.ui-minimal #panelGeneral .session-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelGeneral .session-row.is-current .session-name,
+html.ui-minimal #panelGeneral .session-row.is-active .session-name,
+html.ui-minimal #panelGeneral .session-row.is-active-conv .session-name,
+html.ui-minimal #panelGeneral .session-row:hover .session-name {
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .session-row.is-current .session-name,
+html.ui-minimal #panelGeneral .session-row.is-active .session-name,
+html.ui-minimal #panelGeneral .session-row.is-active-conv .session-name {
+  font-weight: 600;
+}
+
+html.ui-minimal #panelGeneral .session-time,
+html.ui-minimal #panelGeneral .session-meta {
+  font-size: 11px;
+  color: var(--m-dim);
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelGeneral .session-row-actions {
+  display: none;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelGeneral .session-row:hover .session-row-actions,
+html.ui-minimal #panelGeneral .session-row:focus-within .session-row-actions {
+  display: inline-flex;
+  opacity: 1;
+}
+
+/* Tier 3: 底部实时运行指标栏 */
+html.ui-minimal #panelGeneral .runtime-telemetry-row {
+  border-radius: 20px;
+  border: 1px solid var(--m-edge-soft);
+  background: var(--m-foot);
+  box-shadow: var(--m-shadow-card);
+  padding: 0 !important;
+  gap: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+html.ui-minimal #panelGeneral .telemetry-cell {
+  border: none;
+  background: transparent;
+  padding: 10px 20px !important;
+  min-width: 0;
+  overflow: hidden;
+  display: grid;
+  grid-template-rows: 18px 28px 18px;
+  align-items: center;
+  gap: 0;
+}
+
+html.ui-minimal #panelGeneral .telemetry-cell.telemetry-speed {
+  border-right: 1px solid var(--m-hair);
+}
+
+html.ui-minimal #panelGeneral .telemetry-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--m-dim);
+}
+
+html.ui-minimal #panelGeneral .telemetry-num {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .telemetry-unit {
+  font-size: 11.5px;
+  color: var(--m-dim);
+}
+
+html.ui-minimal #panelGeneral .telemetry-model-id {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelGeneral .telemetry-sub {
+  font-size: 11.5px;
+  color: var(--m-dim);
+}
+
+html.ui-minimal #panelGeneral .telemetry-status-pill {
+  height: 19px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* ==========================================================================
+   2. 掌握页：100vh 极简黑曜石图谱与 Codex 详情
+   ========================================================================== */
+html.ui-minimal #panelMastery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelMastery .mastery-overview-view,
+html.ui-minimal #panelMastery .mastery-detail-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 9px;
+  padding-right: 0;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelMastery .mastery-cli-section,
+html.ui-minimal #panelMastery .mastery-summary-model-row,
+html.ui-minimal #panelMastery .mastery-overview-bar,
+html.ui-minimal #panelMastery .mastery-graph-section {
+  width: 100%;
+  grid-area: auto;
+  border-radius: 18px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  box-shadow: var(--m-shadow-card);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  min-width: 0;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelMastery .mastery-cli-section {
+  padding: 12px 16px !important;
+  gap: 8px;
+}
+
+html.ui-minimal #panelMastery .mv-f-cli {
+  max-height: 118px;
+  padding-right: 4px;
+}
+
+html.ui-minimal #panelMastery .mastery-summary-model-row {
+  padding: 10px 16px !important;
+}
+
+html.ui-minimal #panelMastery .mastery-summary-model-row .msm-extra-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+html.ui-minimal #panelMastery .msm-btn.is-active,
+html.ui-minimal #panelMastery .msm-seg-btn.is-active {
+  background: var(--m-pill-active-bg);
+  color: var(--m-pill-active-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+html.ui-minimal #panelMastery .mastery-overview-bar {
+  padding: 12px 16px !important;
+  gap: 7px;
+}
+
+html.ui-minimal #panelMastery .mastery-jump-btn {
+  border-radius: 999px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  color: var(--m-ink);
+  padding: 3px 10px;
+}
+
+html.ui-minimal #panelMastery .mastery-jump-btn:hover {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+}
+
+html.ui-minimal #panelMastery .mastery-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelMastery .mastery-graph-section {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 18px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelMastery .mastery-graph-header {
+  padding: 0;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+html.ui-minimal #panelMastery .mastery-status-legend {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+html.ui-minimal #panelMastery .mastery-graph-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 8px 24px 12px 4px !important;
+  align-items: start;
+  overflow-y: auto;
+}
+
+html.ui-minimal #panelMastery .mastery-graph-foot {
+  padding: 8px 0 0 !important;
+  border-top: 1px solid var(--m-hair);
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+html.ui-minimal #panelMastery .mg-node {
+  padding: 12px 14px !important;
+  border-radius: 14px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-mid);
+  transition: transform 0.22s var(--apple-ease), border-color 0.22s var(--apple-ease), background 0.22s var(--apple-ease), box-shadow 0.22s var(--apple-ease);
+}
+
+html.ui-minimal #panelMastery .mg-node.is-master {
+  background: var(--m-hero);
+  border-color: var(--m-edge-hero);
+  box-shadow: var(--m-shadow-hero);
+}
+
+html.ui-minimal #panelMastery .mg-node:hover {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+  transform: translateY(-2px);
+}
+
+html.ui-minimal #panelMastery .mg-node-bottom-bar {
+  height: 3px;
+  border-radius: 99px;
+  background: var(--m-track);
+}
+
+html.ui-minimal #panelMastery .mg-node-bottom-fill {
+  background: var(--m-ink) !important;
+  border-radius: 99px;
+}
+
+html.ui-minimal #panelMastery .mastery-total-track {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--m-track);
+}
+
+html.ui-minimal #panelMastery .mastery-total-fill {
+  background: var(--m-ink) !important;
+  border-radius: 99px;
+}
+
+html.ui-minimal #panelMastery .mad-timeline {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px !important;
+  border-radius: 18px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+}
+
+/* 统一全站极简细滚动条（消除粗重系统默认灰色滚条） */
+html.ui-minimal ::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+html.ui-minimal ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html.ui-minimal ::-webkit-scrollbar-thumb {
+  background: var(--m-track);
+  border-radius: 999px;
+}
+
+html.ui-minimal ::-webkit-scrollbar-thumb:hover {
+  background: var(--m-edge-hero);
+}
+
+/* ==========================================================================
+   3. 美化页：顶部独立「界面风格」行 + 自然高度双栏底部齐平（不硬拉满屏）
+   ========================================================================== */
+html.ui-minimal #panelTheme {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+html.ui-minimal #panelTheme .theme-ui-style-section {
+  flex: 0 0 auto;
+  padding: 10px 15px;
+}
+
+html.ui-minimal #panelTheme .theme-studio-columns {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.08fr);
+  align-items: stretch;
+  gap: 11px;
+}
+
+html.ui-minimal #panelTheme .theme-col-left,
+html.ui-minimal #panelTheme .theme-col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+html.ui-minimal #panelTheme .theme-col-left > .theme-section:first-child {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+html.ui-minimal #panelTheme .theme-col-left .theme-preview-wrap {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+html.ui-minimal #panelTheme .theme-col-left .theme-preview-stage {
+  flex: 1 1 auto;
+  min-height: 112px;
+}
+
+html.ui-minimal #panelTheme .theme-col-left > .theme-language-section {
+  flex: 0 0 auto;
+  padding: 11px 15px;
+}
+
+html.ui-minimal #panelTheme .theme-col-right > .theme-section {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 11px;
+}
+
+html.ui-minimal #panelTheme .theme-section {
+  border-radius: 18px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  box-shadow: var(--m-shadow-card);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+html.ui-minimal #panelTheme .wallpaper-sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+html.ui-minimal #panelTheme .wallpaper-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+html.ui-minimal #panelTheme .theme-sub-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelTheme .backdrop-companion-card {
+  display: flex !important;
+  flex-direction: column;
+  align-items: stretch !important;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--m-edge-soft);
+  background: var(--m-mid);
+}
+
+html.ui-minimal #panelTheme .backdrop-companion-card .filter-tab-group {
+  flex-wrap: nowrap;
+  max-width: 100%;
+}
+
+html.ui-minimal #panelTheme .backdrop-companion-card .filter-tab {
+  white-space: nowrap;
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+/* ==========================================================================
+   4. 账号页：100vh 固定顶栏 + 双 5h/周 清晰配额条 + 内部滚动列表
+   ========================================================================== */
+html.ui-minimal #panelAccounts {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelAccounts .acc-toolbar-card,
+html.ui-minimal #panelAccounts .acc-summary-card {
+  flex-shrink: 0;
+  border-radius: 18px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  box-shadow: var(--m-shadow-card);
+}
+
+html.ui-minimal #panelAccounts .acc-group-bar,
+html.ui-minimal #panelAccounts .acc-filter-bar {
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelAccounts .acc-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+html.ui-minimal #panelAccounts .acc-view-cycle-btn {
+  width: 27px;
+  height: 27px;
+  background: var(--m-glass);
+  border: 1px solid var(--m-edge);
+  color: var(--m-sub);
+  box-shadow: var(--m-shadow-card);
+}
+
+html.ui-minimal #panelAccounts .acc-view-cycle-btn:hover {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelAccounts .acc-item-card {
+  border-radius: 15px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-mid);
+  transition: border-color 0.18s var(--apple-ease), transform 0.18s var(--apple-ease), background 0.18s var(--apple-ease);
+}
+
+html.ui-minimal #panelAccounts .acc-item-card:hover {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+  transform: translateY(-1px);
+}
+
+html.ui-minimal #panelAccounts .acc-item-card.is-current {
+  background: var(--m-hero);
+  border-color: var(--m-edge-hero);
+  box-shadow: var(--m-shadow-card);
+}
+
+html.ui-minimal #panelAccounts .acc-act-btn {
+  border-radius: 999px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelAccounts .acc-act-btn:hover:not(:disabled) {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelAccounts .acc-act-btn.is-switch:not(:disabled) {
+  background: var(--m-pill-active-bg);
+  color: var(--m-pill-active-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+html.ui-minimal #panelAccounts .acc-quota-cell {
+  border-radius: 10px;
+  border: 1px solid var(--m-edge-soft);
+  background: var(--m-foot);
+}
+
+html.ui-minimal #panelAccounts .acc-list[data-acc-view="list"] .acc-quota-cell {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+}
+
+/* ==========================================================================
+   5. 增强页：自适应流式瓷砖网格（增删任意项均自然排布，顶行标题+开关 / 下行全宽描述）
+   ========================================================================== */
+html.ui-minimal #panelBoost {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+html.ui-minimal #panelBoost .boost-toolbar {
+  flex-shrink: 0;
+  padding: 11px 16px;
+  border-radius: 18px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  box-shadow: var(--m-shadow-card);
+}
+
+html.ui-minimal #panelBoost .boost-group {
+  flex: 0 0 auto;
+  border-radius: 18px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  padding: 14px 16px;
+  box-shadow: var(--m-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+html.ui-minimal #panelBoost .boost-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  gap: 10px;
+  align-items: stretch;
+  align-content: start;
+}
+
+html.ui-minimal #panelBoost .boost-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto 1fr;
+  align-items: start;
+  row-gap: 7px;
+  column-gap: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--m-edge-soft);
+  background: var(--m-foot);
+  padding: 13px 15px;
+  opacity: 0.62;
+  transition: opacity 0.2s var(--apple-ease), border-color 0.2s var(--apple-ease), background 0.2s var(--apple-ease), transform 0.2s var(--apple-ease);
+}
+
+html.ui-minimal #panelBoost .boost-row-text {
+  display: contents;
+}
+
+html.ui-minimal #panelBoost .boost-row-title {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--m-ink);
+  letter-spacing: -0.01em;
+}
+
+html.ui-minimal #panelBoost .boost-row-controls {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  align-self: center;
+}
+
+html.ui-minimal #panelBoost .boost-row-desc {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  font-size: 11.5px;
+  color: var(--m-sub);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.52;
+}
+
+html.ui-minimal #panelBoost .boost-row.is-enabled {
+  opacity: 1;
+  background: var(--m-hero);
+  border-color: var(--m-edge-hero);
+  box-shadow: var(--m-shadow-card);
+}
+
+html.ui-minimal #panelBoost .boost-row:hover {
+  opacity: 1;
+  transform: translateY(-1px);
+  border-color: var(--m-edge-hero);
+}
+
+/* ==========================================================================
+   6. 其他页：超紧凑上层设置区 + 宽敞舒适的 AGY Console 更新公告流
+   ========================================================================== */
+html.ui-minimal #panelOther {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelOther .other-settings-grid {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
+  max-height: none;
+  overflow: visible;
+}
+
+html.ui-minimal #panelOther .other-settings-grid .other-card {
+  margin: 0;
+  border-radius: 13px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  padding: 8px 12px;
+  gap: 6px;
+  box-shadow: var(--m-shadow-card);
+  grid-column: span 2;
+  justify-content: center;
+}
+
+/* 隐藏所有冗余长副标题，保持极简一屏清爽 */
+html.ui-minimal #panelOther .other-settings-grid .other-card-sub {
+  display: none !important;
+}
+
+html.ui-minimal #panelOther .other-settings-grid .other-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m-ink);
+  white-space: nowrap;
+}
+
+/* 防封模式：单行紧凑排列（标题 | 四档分级 | 徽章 + 开关） */
+html.ui-minimal #panelOther #otherAntiBanCard {
+  order: -3;
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 13px;
+}
+
+html.ui-minimal #panelOther #otherAntiBanCard .other-card-head {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+html.ui-minimal #panelOther #otherAntiBanCard .other-antiban-level-row {
+  margin: 0;
+}
+
+html.ui-minimal #panelOther #otherAntiBanCard .other-antiban-level-label,
+html.ui-minimal #panelOther #otherAntiBanCard .other-antiban-tags,
+html.ui-minimal #panelOther #otherAntiBanCard .other-antiban-note {
+  display: none !important;
+}
+
+/* 免 TUN 代理 & Gemini 网络优化：紧凑双栏 */
+html.ui-minimal #panelOther #otherProxyCard {
+  order: -2;
+  grid-column: span 3;
+  padding: 9px 12px;
+  justify-content: flex-start;
+}
+
+html.ui-minimal #panelOther #otherProxyCard .other-proxy-body {
+  gap: 5px;
+}
+
+html.ui-minimal #panelOther #otherProxyCard .other-proxy-input {
+  height: 27px;
+  font-size: 11px;
+  padding: 0 9px;
+}
+
+html.ui-minimal #panelOther #otherProxyCard .other-proxy-foot {
+  font-size: 10.5px;
+}
+
+html.ui-minimal #panelOther #otherGeminiNetCard {
+  order: -1;
+  grid-column: span 3;
+  padding: 9px 12px;
+  gap: 5px;
+  justify-content: flex-start;
+}
+
+html.ui-minimal #panelOther #otherGeminiNetCard .other-antiban-level-label,
+html.ui-minimal #panelOther #otherGeminiNetCard .other-antiban-note {
+  display: none !important;
+}
+
+html.ui-minimal #panelOther #otherGeminiNetCard .other-antiban-level-row {
+  justify-content: space-between;
+  gap: 6px;
+}
+
+html.ui-minimal #panelOther #otherGeminiNetCard .other-gnet-toggles {
+  gap: 10px;
+  font-size: 11px;
+}
+
+html.ui-minimal #panelOther #otherGeminiNetCard .other-gnet-actions {
+  gap: 5px;
+}
+
+html.ui-minimal #panelOther #otherGeminiNetCard .other-gnet-actions .theme-pill-btn {
+  height: 23px;
+  padding: 0 8px;
+  font-size: 10.5px;
+}
+
+html.ui-minimal #panelOther #otherGeminiNetCard .other-gnet-clash {
+  margin-top: 0;
+  padding-top: 4px;
+}
+
+html.ui-minimal #panelOther #otherGeminiNetCard .other-gnet-clash-sum {
+  font-size: 10.5px;
+  color: var(--m-dim);
+}
+
+/* 额度显示 / 轻量模式 / CLI 额度同步：统一为单行紧凑条，绝不留空黑肚子 */
+html.ui-minimal #panelOther #otherQuotaMasterCard .other-meta-grid,
+html.ui-minimal #panelOther #otherStatusLineCmdInput {
+  display: none !important;
+}
+
+html.ui-minimal #panelOther .other-settings-grid .other-card:last-child {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+html.ui-minimal #panelOther .other-settings-grid .other-card:last-child .other-card-head {
+  gap: 6px;
+}
+
+html.ui-minimal #panelOther .other-settings-grid .other-card:last-child .other-sl-actions {
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelOther .other-settings-grid .other-card:last-child .other-sl-actions .theme-pill-btn {
+  height: 23px;
+  padding: 0 8px;
+  font-size: 10.5px;
+}
+
+/* 下层：AGY Console 品牌名片与宽敞舒适的苹果极简更新公告流 */
+html.ui-minimal #panelOther .other-about-card {
+  flex: 1 1 0;
+  min-height: 220px;
+  margin: 0;
+  border-radius: 20px;
+  border: 1px solid var(--m-edge-hero);
+  background: var(--m-hero);
+  box-shadow: var(--m-shadow-hero);
+  padding: 15px 18px 13px;
+  gap: 12px;
+  overflow: hidden;
+}
+
+html.ui-minimal #panelOther .other-about-head {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--m-hair);
+}
+
+html.ui-minimal #panelOther .other-about-tagline {
+  font-size: 11.5px;
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelOther .other-inline-changelog {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  gap: 10px;
+  padding: 2px 6px 2px 0;
+  overflow-y: auto;
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-entry.is-inline-compact {
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--m-edge-soft);
+  background: var(--m-mid);
+  box-shadow: none;
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-entry.is-inline-compact.is-current {
+  border-color: var(--m-edge);
+  background: color-mix(in srgb, var(--m-glass) 90%, transparent);
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-entry.is-inline-compact:hover {
+  border-color: var(--m-edge-hero);
+  background: var(--m-hover);
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-ver-pill {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-badge.is-latest {
+  background: var(--m-pill-active-bg);
+  color: var(--m-pill-active-ink);
+  border: none;
+  font-weight: 600;
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-entry-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--m-ink);
+  letter-spacing: -0.01em;
+  margin: 7px 0 8px;
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-entry-list {
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.66;
+  color: var(--m-sub);
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-item-tag {
+  background: var(--m-track);
+  border: 1px solid var(--m-edge-soft);
+  color: var(--m-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 1px 7px;
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-item-em {
+  color: var(--m-ink);
+  font-weight: 600;
+  background: transparent;
+  padding: 0;
+}
+
+html.ui-minimal #panelOther .other-inline-changelog .changelog-ver-action-btn {
+  border-radius: 999px;
+  height: 24px;
+  padding: 0 11px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+html.ui-minimal #panelOther .other-about-foot {
+  padding-top: 10px;
+  border-top: 1px solid var(--m-hair);
+}
+
+/* ==========================================================================
+   7. 全局控件、iOS 18 开关与磨砂苹果弹窗
+   ========================================================================== */
+html.ui-minimal .filter-tab-group {
+  border-radius: 999px;
+  padding: 2px;
+  background: var(--m-track);
+  border: none;
+}
+
+html.ui-minimal .filter-tab {
+  border-radius: 999px;
+  color: var(--m-sub);
+  transition: background 0.2s var(--apple-ease), color 0.2s var(--apple-ease), transform 0.14s var(--apple-ease);
+}
+
+html.ui-minimal .filter-tab:hover {
+  color: var(--m-ink);
+}
+
+html.ui-minimal .filter-tab.is-active {
+  background: var(--m-pill-active-bg);
+  color: var(--m-pill-active-ink);
+  font-weight: 600;
+}
+
+html.ui-minimal .other-switch input:checked + .other-switch-slider,
+html.ui-minimal .msm-switch input:checked + .msm-switch-slider {
+  background: var(--apple-green) !important;
+  border-color: transparent !important;
+}
+
+html.ui-minimal .theme-pill-btn,
+html.ui-minimal .acc-top-btn {
+  border-radius: 999px;
+  border: 1px solid var(--m-edge);
+  background: var(--m-glass);
+  color: var(--m-ink);
+  transition: background 0.18s var(--apple-ease), border-color 0.18s var(--apple-ease), transform 0.15s var(--apple-ease);
+}
+
+html.ui-minimal .theme-pill-btn:hover,
+html.ui-minimal .acc-top-btn:hover {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+}
+
+html.ui-minimal .theme-pill-btn.is-primary,
+html.ui-minimal .acc-top-btn.is-primary,
+html.ui-minimal .acc-primary-btn,
+html.ui-minimal .mem-primary-btn {
+  background: var(--m-pill-active-bg);
+  color: var(--m-pill-active-ink);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+html.ui-minimal .theme-range {
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--m-ink) 22%, transparent);
+  accent-color: var(--m-ink);
+}
+
+html.ui-minimal .theme-range::-webkit-slider-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--m-ink);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+}
+
+html.ui-minimal input[type="checkbox"] {
+  accent-color: var(--m-ink);
+}
+
+/* 统一全部更新公告（弹窗 + 其他页内嵌）为极简单色，消除突兀青/蓝/橙边框与色块 */
+html.ui-minimal .changelog-current-ver {
+  background: var(--m-track);
+  color: var(--m-ink);
+  border: 1px solid var(--m-edge);
+}
+
+html.ui-minimal .changelog-entry,
+html.ui-minimal .changelog-entry.is-latest,
+html.ui-minimal .changelog-entry.is-current {
+  border: 1px solid var(--m-edge-soft);
+  border-left: 1px solid var(--m-edge-soft);
+  background: var(--m-mid);
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-shadow: none;
+}
+
+html.ui-minimal .changelog-entry.is-current {
+  background: var(--m-hero);
+  border-color: var(--m-edge-hero);
+}
+
+html.ui-minimal .changelog-ver-pill {
+  color: var(--m-ink);
+}
+
+html.ui-minimal .changelog-badge.is-latest {
+  background: var(--m-pill-active-bg);
+  color: var(--m-pill-active-ink);
+  border: none;
+}
+
+html.ui-minimal .changelog-badge.is-current {
+  background: var(--m-track);
+  color: var(--m-sub);
+  border: 1px solid var(--m-edge);
+}
+
+html.ui-minimal .changelog-entry-title {
+  color: var(--m-ink);
+}
+
+html.ui-minimal .changelog-entry-list {
+  color: var(--m-sub);
+  line-height: 1.65;
+}
+
+html.ui-minimal .changelog-item-tag {
+  background: var(--m-track);
+  color: var(--m-ink);
+  border: 1px solid var(--m-edge-soft);
+  border-radius: 6px;
+}
+
+html.ui-minimal .changelog-item-em {
+  color: var(--m-ink);
+  background: transparent;
+  font-weight: 600;
+}
+
+html.ui-minimal .changelog-ver-action-btn.is-current {
+  background: var(--m-track);
+  color: var(--m-sub);
+  border: 1px solid var(--m-edge-soft);
+}
+
+html.ui-minimal .changelog-ver-action-btn.is-rollback {
+  background: var(--m-glass);
+  color: var(--m-sub);
+  border: 1px solid var(--m-edge);
+}
+
+html.ui-minimal .changelog-ver-action-btn.is-rollback:hover:not(:disabled) {
+  background: var(--m-hover);
+  border-color: var(--m-edge-hero);
+  color: var(--m-ink);
+}
+
+html.ui-minimal .changelog-ver-action-btn.is-upgrade {
+  background: var(--m-pill-active-bg);
+  color: var(--m-pill-active-ink);
+  border-color: transparent;
+}
+
+/* 统一账号筛选/分组胶囊、增强徽章、内存弹窗与通用确认按钮为单色极简 */
+html.ui-minimal .acc-group-pill.is-active,
+html.ui-minimal .acc-filter-pill.is-active,
+html.ui-minimal .mem-threshold-chip.is-active {
+  background: var(--m-pill-active-bg) !important;
+  color: var(--m-pill-active-ink) !important;
+  border-color: transparent !important;
+  font-weight: 600;
+}
+
+html.ui-minimal .modal-confirm-btn,
+html.ui-minimal .modal-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  background: var(--m-pill-active-bg) !important;
+  color: var(--m-pill-active-ink) !important;
+  border: 1px solid transparent !important;
+  transition: opacity 0.16s var(--apple-ease), transform 0.15s var(--apple-ease);
+}
+
+html.ui-minimal .modal-confirm-btn:hover,
+html.ui-minimal .modal-primary-btn:hover {
+  opacity: 0.88;
+}
+
+html.ui-minimal .modal-confirm-btn:active,
+html.ui-minimal .modal-primary-btn:active {
+  transform: scale(0.95);
+}
+
+html.ui-minimal .acc-tier-select,
+html.ui-minimal .acc-group-select {
+  background: var(--m-glass);
+  border-color: var(--m-edge);
+  color: var(--m-sub);
+}
+
+html.ui-minimal .acc-tier-select:hover,
+html.ui-minimal .acc-group-select:hover {
+  border-color: var(--m-edge-hero);
+  color: var(--m-ink);
+}
+
+html.ui-minimal .boost-group-badge.is-rec,
+html.ui-minimal .other-status-pill.is-on {
+  background: var(--m-track);
+  color: var(--m-ink);
+  border-color: var(--m-edge);
+}
+
+html.ui-minimal .mem-kpi-card,
+html.ui-minimal .mem-section-card {
+  background: var(--m-mid);
+  border-color: var(--m-edge);
+  border-radius: 14px;
+}
+
+html.ui-minimal .mem-kpi-val.is-primary,
+html.ui-minimal .mem-kpi-val.is-teal {
+  color: var(--m-ink);
+}
+
+html.ui-minimal .modal-dialog,
+html.ui-minimal .boost-detail-sheet,
+html.ui-minimal .tp-modal {
+  border-radius: 20px;
+  border: 1px solid var(--m-edge-hero);
+  background: var(--m-sheet);
+  backdrop-filter: blur(26px) saturate(140%);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  box-shadow: var(--m-shadow-sheet);
+}
+
+/* ========== 多分辨率自适应（超宽屏 / 中等分屏 / 窄侧栏 / 矮视口，全屏零碰撞零裁切） ========== */
+@container aux-pane (min-width: 1380px) {
+  html.ui-minimal #panelGeneral .pie-stage,
+  html.ui-minimal #panelGeneral .context-pie-svg {
+    width: 136px;
+    height: 136px;
+  }
+
+  html.ui-minimal #panelAccounts .acc-list[data-acc-view="card"] {
+    grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)) !important;
+  }
+}
+
+@container aux-pane (max-width: 900px) {
+  html.ui-minimal #panelGeneral .pie-stage,
+  html.ui-minimal #panelGeneral .context-pie-svg {
+    width: 112px;
+    height: 112px;
+  }
+
+  html.ui-minimal #panelGeneral .pie-center-pct {
+    font-size: 28px;
+  }
+
+  html.ui-minimal #panelGeneral .quota-footer-bar {
+    padding: 0 14px !important;
+    gap: 12px;
+  }
+
+  html.ui-minimal #panelGeneral #quotaCardsStrip {
+    gap: 14px;
+  }
+
+  html.ui-minimal #panelGeneral .quota-minimal-source {
+    display: none;
+  }
+}
+
+@container aux-pane (max-width: 860px) {
+  html.ui-minimal #panelOther .other-settings-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  html.ui-minimal #panelOther #otherProxyCard,
+  html.ui-minimal #panelOther #otherGeminiNetCard,
+  html.ui-minimal #panelOther .other-settings-grid .other-card {
+    grid-column: span 1;
+  }
+
+  html.ui-minimal #panelOther #otherAntiBanCard,
+  html.ui-minimal #panelOther .other-settings-grid .other-card:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@container aux-pane (max-width: 820px) {
+  html.ui-minimal #panelTheme .theme-studio-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html.ui-minimal #panelTheme .theme-col-left > .theme-section:first-child {
+    flex: 0 0 auto;
+  }
+}
+
+@container aux-pane (max-width: 780px) {
+  html.ui-minimal .monitor-subnav {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 8px;
+  }
+
+  html.ui-minimal .subnav-tabs-group {
+    gap: 2px !important;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  html.ui-minimal .subnav-tabs-group::-webkit-scrollbar {
+    display: none;
+  }
+
+  html.ui-minimal .subnav-tab {
+    flex-shrink: 0;
+  }
+
+  html.ui-minimal .subnav-meta-right {
+    margin-left: auto;
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+}
+
+@container aux-pane (max-width: 760px) {
+  html.ui-minimal #panelGeneral {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 2px;
+  }
+
+  html.ui-minimal #panelGeneral .dashboard-top-grid {
+    flex: 0 0 auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    height: auto;
+  }
+
+  html.ui-minimal #panelGeneral .dashboard-top-grid:has(.quota-footer-bar[hidden]) {
+    grid-template-rows: auto auto;
+  }
+
+  html.ui-minimal #panelGeneral .dashboard-top-grid .metric-card {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    padding: 14px 16px 12px !important;
+  }
+
+  html.ui-minimal #panelGeneral .dashboard-top-grid .context-pie-card {
+    gap: 10px;
+  }
+
+  html.ui-minimal #panelGeneral .pie-stage,
+  html.ui-minimal #panelGeneral .context-pie-svg {
+    width: 108px;
+    height: 108px;
+  }
+
+  html.ui-minimal #panelGeneral .pie-center-pct {
+    font-size: 27px;
+  }
+
+  html.ui-minimal #panelGeneral .dashboard-top-grid .token-usage-card {
+    padding: 0 !important;
+    height: auto;
+    max-height: none;
+    border-top: 1px solid var(--m-hair);
+  }
+
+  html.ui-minimal #panelGeneral .dashboard-top-grid .token-usage-card::before {
+    display: none;
+  }
+
+  html.ui-minimal #panelGeneral .token-usage-card .token-usage-inner {
+    height: auto;
+    padding: 13px 16px 12px !important;
+  }
+
+  html.ui-minimal #panelGeneral .token-models-list {
+    max-height: 220px;
+  }
+
+  html.ui-minimal #panelGeneral .quota-footer-bar {
+    height: auto;
+    min-height: 0;
+    padding: 9px 16px !important;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+
+  html.ui-minimal #panelGeneral #quotaCardsStrip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    width: 100%;
+  }
+
+  html.ui-minimal #panelGeneral .sessions-section-wrap {
+    flex: 0 0 auto;
+    overflow: visible;
+    padding: 13px 16px;
+  }
+
+  html.ui-minimal #panelGeneral .sessions-hub-row {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    gap: 12px;
+  }
+
+  html.ui-minimal #panelGeneral .sessions-col-left {
+    padding-right: 0;
+    height: auto;
+    overflow: visible;
+  }
+
+  html.ui-minimal #panelGeneral .sessions-col-right {
+    padding-left: 0;
+    border-left: none;
+    border-top: 1px solid var(--m-hair);
+    padding-top: 11px;
+    height: auto;
+    overflow: visible;
+  }
+
+  html.ui-minimal #panelGeneral .sessions-col-right .session-group-favorites .session-group-header {
+    top: 10px;
+  }
+
+  html.ui-minimal #panelGeneral .sessions-minimal-stack {
+    max-height: 210px;
+  }
+
+  html.ui-minimal #panelGeneral .runtime-telemetry-row {
+    flex: 0 0 auto;
+  }
+
+  html.ui-minimal #panelBoost .boost-list {
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  }
+}
+
+@container aux-pane (max-width: 640px) {
+  html.ui-minimal #panelMastery {
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  html.ui-minimal #panelMastery .mastery-overview-view,
+  html.ui-minimal #panelMastery .mastery-workspace {
+    height: auto;
+    overflow: visible;
+  }
+
+  html.ui-minimal #panelMastery .mastery-graph-section {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  html.ui-minimal #panelMastery .mastery-graph-stage {
+    max-height: 360px;
+  }
+
+  html.ui-minimal #panelOther {
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  html.ui-minimal #panelOther .other-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html.ui-minimal #panelOther .other-settings-grid .other-card,
+  html.ui-minimal #panelOther #otherProxyCard,
+  html.ui-minimal #panelOther #otherGeminiNetCard {
+    grid-column: 1 / -1;
+  }
+
+  html.ui-minimal #panelOther .other-about-card {
+    flex: 0 0 auto;
+    min-height: 300px;
+  }
+
+  html.ui-minimal #panelOther .other-inline-changelog {
+    max-height: 420px;
+  }
+}
+
+@container aux-pane (max-width: 540px) {
+  html.ui-minimal .monitor-dashboard {
+    padding: 6px 10px 12px;
+    gap: 8px;
+  }
+
+  html.ui-minimal .subnav-tab {
+    padding: 0 8px;
+    font-size: 12px;
+    height: 26px;
+  }
+
+  html.ui-minimal #panelMastery .mastery-graph-stage {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 10px;
+    padding: 6px 2px !important;
+    min-height: 0;
+  }
+
+  html.ui-minimal #panelMastery .mastery-graph-svg {
+    display: none;
+  }
+}
+
+@container aux-pane (max-width: 500px) {
+  html.ui-minimal #panelGeneral .token-title-bar {
+    height: auto;
+    min-height: 26px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 8px;
+  }
+
+  html.ui-minimal #panelGeneral .card-title-filters {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  html.ui-minimal #panelGeneral .runtime-telemetry-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html.ui-minimal #panelGeneral .telemetry-cell {
+    padding: 10px 16px !important;
+  }
+
+  html.ui-minimal #panelGeneral .telemetry-cell.telemetry-speed {
+    border-right: none;
+    border-bottom: 1px solid var(--m-hair);
+  }
+
+  html.ui-minimal #panelTheme .wallpaper-thumbs-row {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  html.ui-minimal #panelTheme .backdrop-companion-card .filter-tab-group {
+    flex-wrap: wrap;
+  }
+}
+
+@container aux-pane (max-width: 460px) {
+  html.ui-minimal #panelTheme .wallpaper-thumbs-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  html.ui-minimal #panelGeneral .pie-stage,
+  html.ui-minimal #panelGeneral .context-pie-svg {
+    width: 96px;
+    height: 96px;
+  }
+
+  html.ui-minimal #panelGeneral .pie-center-pct {
+    font-size: 24px;
+  }
+
+  html.ui-minimal #panelGeneral .context-ring-stage {
+    gap: 10px;
+  }
+
+  html.ui-minimal #panelGeneral .token-total-count {
+    font-size: 19px;
+  }
+
+  html.ui-minimal #panelGeneral .token-total-cost {
+    font-size: 11px;
+  }
+
+  html.ui-minimal #panelBoost .boost-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container aux-pane (max-width: 390px) {
+  html.ui-minimal #panelTheme .wallpaper-sliders-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container aux-pane (max-width: 420px) {
+  html.ui-minimal .subnav-tab {
+    padding: 0 6px;
+    font-size: 11.5px;
+  }
+
+  html.ui-minimal #panelAccounts .acc-list[data-acc-view="list"] .acc-quota-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 矮视口（720p/768p 笔记本屏幕）：平滑纵向滚动，杜绝垂直挤压裁切 */
+@media (max-height: 660px) {
+  html.ui-minimal #panelGeneral {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  html.ui-minimal #panelGeneral .dashboard-top-grid,
+  html.ui-minimal #panelGeneral .sessions-section-wrap,
+  html.ui-minimal #panelGeneral .runtime-telemetry-row {
+    flex: 0 0 auto;
+  }
+
+  html.ui-minimal #panelGeneral .sessions-minimal-stack {
+    max-height: 200px;
+  }
+
+  html.ui-minimal #panelMastery,
+  html.ui-minimal #panelOther {
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+
+  html.ui-minimal #panelMastery .mastery-overview-view,
+  html.ui-minimal #panelMastery .mastery-workspace,
+  html.ui-minimal #panelMastery .mastery-graph-section {
+    height: auto;
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  html.ui-minimal #panelOther .other-about-card {
+    flex: 0 0 auto;
+    min-height: 280px;
+  }
+}
+
+/* 轻量模式：关闭磨砂与动画以节省显存 */
+html.ui-minimal body.lite-mode *,
+html.ui-minimal body.lite-mode *::before,
+html.ui-minimal body.lite-mode *::after {
+  animation: none !important;
+  transition-duration: 0.01ms !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }

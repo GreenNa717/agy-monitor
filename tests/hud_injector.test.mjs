@@ -751,7 +751,7 @@ test('hud_injector: scanLayers pauses when document.hidden, rescans on visibilit
   vm.runInContext(scriptSrc, fakeWin);
   fakeWin.__agyMonitorWallpaper.apply('html { color: #fff; }');
 
-  assert.equal(fakeWin.__agyMonLayerEngine.version, 6);
+  assert.equal(fakeWin.__agyMonLayerEngine.version, 10);
   assert.equal(fakeWin.__agyMonLayerEngine.throttleMs, 350);
   const initialCalls = elementsFromPointCalls;
   assert.ok(initialCalls > 0, 'initial visible apply should scan once');
@@ -1417,4 +1417,175 @@ test('CPU/RAM perf optimizations: main hook uses delta IPC without resending ren
   assert.match(rendererSrc, /lastRenderSig/, 'renderer must dirty-check renderSig before touching DOM');
   assert.match(rendererSrc, /STREAM_SKIP_TAGS/, 'MutationObserver must ignore streaming inline/code tags');
   assert.match(rendererSrc, /if\s*\(document\.hidden\)\s*return;/, 'self-heal timer and observer must pause when hidden');
+
+  // Browser control overlay protection & multi-session host cache reclaim contracts
+  assert.match(mainHookSrc, /ownerWin\.webContents !== wc/, 'main hook must skip child WebContentsViews (browser overlays/previews)');
+  assert.match(mainHookSrc, /\/browser-overlay/, 'main hook must exclude browser-overlay routes');
+  assert.match(mainHookSrc, /clearedSessions/, 'host reclaim must clear caches across all Electron sessions including browser partitions');
+  const wpSrc = buildNativeWallpaperEngineScript();
+  assert.doesNotThrow(() => new Function(wpSrc), 'native wallpaper engine must compile cleanly');
+  assert.match(wpSrc, /isDisallowedOverlayPage/, 'wallpaper engine must refuse overlay/iframe pages');
+  assert.match(wpSrc, /isEmbeddedBrowserContainer/, 'layer engine must protect embedded browser/webview containers');
+  assert.match(wpSrc, /st\.backgroundImage\.indexOf\('url\('\)/, 'layer engine must never strip real url() background images');
+});
+
+test('hud_injector: fullscreen sidecar overlay tags fullscreen-cover to block chat bleed-through and restores cleanly on exit', () => {
+  const stdCss = buildHostWallpaperCss({ opacity: 80, blur: 4, dim: 20 }, 'data:image/webp;base64,AAAA', { liteMode: false });
+  assert.match(stdCss, /\[data-agy-mon-layer="fullscreen-cover"\]/);
+  assert.match(stdCss, /div:not\(\[data-agy-mon-layer="fullscreen-cover"\]\):has\(> iframe\[src\*="agy-monitor"\]\)/);
+  assert.match(stdCss, /\[data-agy-mon-layer="fullscreen-cover"\]::before[\s\S]*background-attachment:\s*fixed/);
+
+  const liteCss = buildHostWallpaperCss({ opacity: 80, blur: 4, dim: 20 }, 'data:image/webp;base64,AAAA', { liteMode: true });
+  assert.match(liteCss, /\[data-agy-mon-layer="fullscreen-cover"\]/);
+  assert.doesNotMatch(liteCss, /background-attachment:\s*fixed/);
+
+  const scriptSrc = buildNativeWallpaperEngineScript();
+  const makeNode = (tag, rect, parent = null, style = {}) => {
+    const attrs = new Map();
+    const node = {
+      nodeType: 1,
+      tagName: tag,
+      id: '',
+      parentElement: parent,
+      children: [],
+      _rect: rect,
+      _style: {
+        position: 'relative',
+        pointerEvents: 'auto',
+        visibility: 'visible',
+        opacity: '1',
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+        backgroundImage: 'none',
+        ...style,
+      },
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+      getBoundingClientRect: () => node._rect,
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+    };
+    if (parent && Array.isArray(parent.children)) parent.children.push(node);
+    return node;
+  };
+
+  const docEl = makeNode('HTML', { left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 });
+  const body = makeNode('BODY', { left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }, docEl);
+  const workspace = makeNode('DIV', { left: 0, top: 32, right: 1440, bottom: 900, width: 1440, height: 868 }, body);
+  const leftNav = makeNode('NAV', { left: 0, top: 32, right: 0, bottom: 900, width: 0, height: 868 }, workspace);
+  const chatPane = makeNode('DIV', { left: 0, top: 32, right: 560, bottom: 900, width: 560, height: 868 }, workspace);
+  const chatComposer = makeNode('DIV', { left: 20, top: 760, right: 540, bottom: 880, width: 520, height: 120 }, chatPane);
+  // workspace contains chatPane & leftNav so isOverlayRootSafe(workspace) is false
+  workspace.querySelector = (sel) => (sel.includes('navigation') || sel.includes('surface-composer') ? chatComposer : null);
+  chatPane.querySelector = (sel) => (sel.includes('surface-composer') ? chatComposer : null);
+
+  const sidecarOverlay = makeNode('DIV', { left: 0, top: 32, right: 1440, bottom: 900, width: 1440, height: 868 }, workspace);
+  const sidecarHeader = makeNode('DIV', { left: 0, top: 32, right: 1440, bottom: 72, width: 1440, height: 40 }, sidecarOverlay, { position: 'static' });
+  const sidecarBodyWrap = makeNode('DIV', { left: 0, top: 72, right: 1440, bottom: 900, width: 1440, height: 828 }, sidecarOverlay, { position: 'static' });
+  const sidecarIframe = makeNode('IFRAME', { left: 0, top: 72, right: 1440, bottom: 900, width: 1440, height: 828 }, sidecarBodyWrap);
+  sidecarIframe.setAttribute('src', 'http://127.0.0.1:41234/agy-monitor');
+
+  let mode = 'full-collapsed'; // 'full-collapsed' | 'full-expanded' | 'split-wide'
+  const head = { appendChild: () => {} };
+  const styleEls = new Map();
+  const allTaggedNodes = [workspace, leftNav, chatPane, sidecarOverlay, sidecarHeader, sidecarBodyWrap];
+  const fakeDoc = {
+    hidden: false,
+    head,
+    body,
+    documentElement: docEl,
+    getElementById: (id) => styleEls.get(id) || null,
+    createElement: (tag) => ({
+      tagName: String(tag).toUpperCase(),
+      id: '',
+      textContent: '',
+      set idVal(v) { this.id = v; },
+      parentNode: { removeChild: () => {} },
+    }),
+    elementsFromPoint: () => [sidecarIframe, sidecarBodyWrap, sidecarOverlay, workspace, body, docEl],
+    elementFromPoint: () => sidecarHeader,
+    querySelectorAll: (sel) => {
+      if (sel === 'iframe' || sel.includes('iframe[src*="agy-monitor"]')) return [sidecarIframe];
+      if (sel === '[role="navigation"]') return mode === 'full-expanded' || mode === 'split-wide' ? [leftNav] : [];
+      if (sel.includes('.surface-composer')) return [chatComposer];
+      if (sel === '[data-agy-mon-layer="fullscreen-cover"]') {
+        return allTaggedNodes.filter((n) => n.getAttribute('data-agy-mon-layer') === 'fullscreen-cover');
+      }
+      if (sel === '[data-agy-mon-layer]') {
+        return allTaggedNodes.filter((n) => n.getAttribute('data-agy-mon-layer'));
+      }
+      return [];
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  head.appendChild = (el) => { if (el && el.id) styleEls.set(el.id, el); };
+
+  const fakeWin = {
+    document: fakeDoc,
+    location: { pathname: '/workbench' },
+    innerWidth: 1440,
+    innerHeight: 900,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    getComputedStyle: (el) => el._style || { display: 'block', position: 'relative', pointerEvents: 'auto', visibility: 'visible', opacity: '1', backgroundColor: 'rgba(0,0,0,0)', backgroundImage: 'none' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  fakeWin.window = fakeWin;
+
+  vm.createContext(fakeWin);
+  vm.runInContext(scriptSrc, fakeWin);
+  fakeWin.__agyMonitorWallpaper.apply(stdCss);
+
+  // Case 1: Fullscreen with left sidebar collapsed -> exclusive sidecarOverlay covers header + body; never chatPane/workspace
+  assert.equal(sidecarOverlay.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.notEqual(chatPane.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.notEqual(workspace.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+
+  // Case 2: Fullscreen with left sidebar EXPANDED (navRight = 260, iframe overlaps underlying chatComposer)
+  mode = 'full-expanded';
+  leftNav._rect = { left: 0, top: 32, right: 260, bottom: 900, width: 260, height: 868 };
+  chatPane._rect = { left: 260, top: 32, right: 640, bottom: 900, width: 380, height: 868 };
+  chatComposer._rect = { left: 276, top: 760, right: 624, bottom: 880, width: 348, height: 120 };
+  sidecarOverlay._rect = { left: 260, top: 72, right: 1440, bottom: 900, width: 1180, height: 828 };
+  sidecarHeader._rect = { left: 260, top: 32, right: 1440, bottom: 72, width: 1180, height: 40 };
+  sidecarBodyWrap._rect = { left: 260, top: 72, right: 1440, bottom: 900, width: 1180, height: 828 };
+  sidecarIframe._rect = { left: 260, top: 72, right: 1440, bottom: 900, width: 1180, height: 828 };
+  fakeWin.__agyMonLayerEngine.scan();
+  assert.equal(sidecarOverlay.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.equal(sidecarHeader.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.equal(sidecarHeader.getAttribute('data-agy-mon-pos'), 'rel');
+  assert.notEqual(leftNav.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.notEqual(chatPane.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.notEqual(workspace.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+
+  // Case 3: Wide normal split mode (chatPane left [260..640], sidecar right [640..1440], zero overlap) -> ZERO fullscreen-cover
+  mode = 'split-wide';
+  sidecarOverlay._rect = { left: 640, top: 32, right: 1440, bottom: 900, width: 800, height: 868 };
+  sidecarHeader._rect = { left: 640, top: 32, right: 1440, bottom: 72, width: 800, height: 40 };
+  sidecarBodyWrap._rect = { left: 640, top: 72, right: 1440, bottom: 900, width: 800, height: 828 };
+  sidecarIframe._rect = { left: 640, top: 72, right: 1440, bottom: 900, width: 800, height: 828 };
+  fakeWin.__agyMonLayerEngine.scan();
+  assert.notEqual(sidecarOverlay.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.notEqual(sidecarHeader.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.notEqual(sidecarBodyWrap.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.notEqual(chatPane.getAttribute('data-agy-mon-layer'), 'fullscreen-cover');
+  assert.equal(sidecarHeader.getAttribute('data-agy-mon-pos'), null);
+
+  // Main hook hot-reloads wallpaper engine whenever disk mtime:size tag changes
+  const mainHookSrc = buildMainHookScript();
+  assert.match(mainHookSrc, /wcAppliedWpEngineTag/);
+  assert.match(mainHookSrc, /getWallpaperEngineInfo/);
 });

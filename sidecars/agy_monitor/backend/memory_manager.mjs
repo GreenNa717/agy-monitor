@@ -30,7 +30,11 @@ import { detectWindowsHostEnv } from './wsl_bridge.mjs';
 
 const SNAPSHOT_TTL_MS = 2500;
 const CONV_DB_SCAN_TTL_MS = 15_000;
-const AUTO_GUARD_TICK_MS = 60_000;
+const AUTO_GUARD_TICK_MS = 30_000;
+const EMERGENCY_COOLDOWN_MS = 45_000;
+const EMERGENCY_SYS_LOAD_PCT = 88;
+const EMERGENCY_SYS_AVAIL_MB = 1024;
+const EMERGENCY_RENDERER_COUNT = 14;
 
 export const HOST_RECLAIM_REQ_NAME = 'host_mem_reclaim_req.json';
 export const HOST_RECLAIM_ACK_NAME = 'host_mem_reclaim_ack.json';
@@ -451,7 +455,9 @@ export function createMemoryManager({
   let lastOptimize = null;
   let autoGuardTimer = null;
   let autoGuardCount = 0;
+  let emergencyAutoCount = 0;
   let lastAutoTrimAtMs = 0;
+  let lastSeenRendererCount = 0;
 
   const collectExtraPids = () => {
     const pids = new Set([process.pid]);
@@ -585,6 +591,7 @@ export function createMemoryManager({
             ok: Boolean(parsed.ok),
             clearedHttpCache: Boolean(parsed.clearedHttpCache),
             clearedCodeCache: Boolean(parsed.clearedCodeCache),
+            clearedSessions: Math.max(0, Number(parsed.clearedSessions) || 0),
             clearedWebContents: Math.max(0, Number(parsed.clearedWebContents) || 0),
             ranMainGc: Boolean(parsed.ranMainGc),
             reclaimedAtMs: Number(parsed.reclaimedAtMs) || Date.now(),
@@ -631,6 +638,7 @@ export function createMemoryManager({
       zeroUiaMode,
       hostSlim,
     });
+    lastSeenRendererCount = Number(classified?.groups?.hostRenderers?.count || 0);
     return {
       ...classified,
       settings: {
@@ -647,6 +655,7 @@ export function createMemoryManager({
       autoGuardStats: {
         enabled: Boolean(memoryGuard.autoTrimEnabled),
         autoRunCount: autoGuardCount,
+        emergencyAutoCount,
         lastAutoTrimAtMs,
       },
     };
@@ -707,8 +716,9 @@ export function createMemoryManager({
           hostReclaim,
         };
         lastOptimize = record;
-        if (reason === 'auto') {
+        if (reason === 'auto' || reason === 'auto_emergency') {
           autoGuardCount += 1;
+          if (reason === 'auto_emergency') emergencyAutoCount += 1;
           lastAutoTrimAtMs = now;
         }
         const rawAfter = trimRes.snapshot || (await invokeNativeSnapshot(extraPidSet));
@@ -805,24 +815,74 @@ export function createMemoryManager({
     return { ok: true, settings: status.settings, status };
   }
 
-  async function runAutoGuardTick() {
+  function isEmergencyMemoryPressure(status, thresholdMb) {
+    const sysLoad = Number(status?.system?.loadPct || 0);
+    const sysTotal = Number(status?.system?.totalMb || 0);
+    const sysAvail = Number(status?.system?.availableMb || 0);
+    const agyWs = Number(status?.summary?.totalPrivateWsMb || 0);
+    const rendererCount = Number(status?.groups?.hostRenderers?.count || 0);
+    if (sysLoad >= EMERGENCY_SYS_LOAD_PCT) return true;
+    if (sysTotal > 0 && sysAvail <= EMERGENCY_SYS_AVAIL_MB) return true;
+    if (rendererCount >= EMERGENCY_RENDERER_COUNT && agyWs >= thresholdMb * 1.2) return true;
+    if (agyWs >= Math.max(thresholdMb * 1.5, 2800)) return true;
+    return false;
+  }
+
+  function isQuickOsEmergency() {
+    try {
+      const totalMb = (os.totalmem?.() || 0) / (1024 * 1024);
+      const availMb = (os.freemem?.() || 0) / (1024 * 1024);
+      if (totalMb <= 0) return false;
+      const loadPct = ((totalMb - availMb) / totalMb) * 100;
+      return loadPct >= EMERGENCY_SYS_LOAD_PCT || availMb <= EMERGENCY_SYS_AVAIL_MB;
+    } catch {
+      return false;
+    }
+  }
+
+  async function runAutoGuardTick({ nowMs = Date.now(), emergencyCooldownMs = EMERGENCY_COOLDOWN_MS } = {}) {
     try {
       const prefs = (await storage?.getPrefs?.().catch(() => null)) || {};
       const guard = prefs.memoryGuard;
       if (!guard || !guard.autoTrimEnabled) return { triggered: false, reason: 'disabled' };
       const cooldownMs = Math.max(5, Number(guard.intervalMin) || 10) * 60_000;
-      const now = Date.now();
-      if (lastAutoTrimAtMs > 0 && now - lastAutoTrimAtMs < cooldownMs) {
+      const emCooldown = Math.max(5_000, Number(emergencyCooldownMs) || EMERGENCY_COOLDOWN_MS);
+      const now = Number(nowMs) || Date.now();
+      const inNormalCooldown = lastAutoTrimAtMs > 0 && now - lastAutoTrimAtMs < cooldownMs;
+      const inEmergencyCooldown =
+        (lastAutoTrimAtMs > 0 && now - lastAutoTrimAtMs < emCooldown) ||
+        (lastOptimize && now - lastOptimize.atMs < emCooldown);
+
+      // Hard floor: even under emergency pressure, wait at least emergencyCooldownMs (45s) to prevent thrashing
+      if (inEmergencyCooldown) {
+        return { triggered: false, reason: 'cooldown' };
+      }
+
+      // Zero-cost pre-check inside normal cooldown: only spawn native snapshot if OS memory is critical,
+      // many browser/renderer processes were seen, or a mock test driver is injected.
+      const hasCustomDriver = Boolean(driver && typeof driver.captureSnapshot === 'function');
+      if (inNormalCooldown && !hasCustomDriver && !isQuickOsEmergency() && lastSeenRendererCount < EMERGENCY_RENDERER_COUNT) {
+        return { triggered: false, reason: 'cooldown' };
+      }
+
+      const status = await getStatus({ force: true });
+      const thresholdMb = Math.max(800, Number(guard.thresholdMb) || 1800);
+      const emergency = isEmergencyMemoryPressure(status, thresholdMb);
+
+      if (emergency) {
+        const res = await optimizeNow({ reason: 'auto_emergency' });
+        return { triggered: true, emergency: true, result: res };
+      }
+
+      if (inNormalCooldown) {
         return { triggered: false, reason: 'cooldown' };
       }
       if (lastOptimize && now - lastOptimize.atMs < Math.min(cooldownMs, 3 * 60_000)) {
         return { triggered: false, reason: 'recent_manual_trim' };
       }
-      const status = await getStatus({ force: true });
-      const thresholdMb = Math.max(800, Number(guard.thresholdMb) || 1800);
       if (status.summary.totalPrivateWsMb >= thresholdMb) {
         const res = await optimizeNow({ reason: 'auto' });
-        return { triggered: true, result: res };
+        return { triggered: true, emergency: false, result: res };
       }
       return { triggered: false, reason: 'below_threshold', currentMb: status.summary.totalPrivateWsMb };
     } catch {

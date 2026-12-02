@@ -308,7 +308,7 @@ function buildExtensionDom(tr) {
     injectedNodes.push(cssLink);
   }
 
-  // 1. Header Tab Button ("桌宠") right after "美化"
+  // 1. Header Tab Button ("桌宠") placed right before "其他" so "其他" stays last
   const tabsGroup = document.querySelector(".monitor-subnav .subnav-tabs-group");
   const petTabLabel = el("span", { text: tr("nav.pet") });
   const petTabBtn = el(
@@ -317,7 +317,12 @@ function buildExtensionDom(tr) {
     [petTabLabel]
   );
   if (tabsGroup) {
-    tabsGroup.appendChild(petTabBtn);
+    const otherTabBtn = tabsGroup.querySelector('.subnav-tab[data-subnav="other"]');
+    if (otherTabBtn && otherTabBtn.parentNode === tabsGroup) {
+      tabsGroup.insertBefore(petTabBtn, otherTabBtn);
+    } else {
+      tabsGroup.appendChild(petTabBtn);
+    }
     injectedNodes.push(petTabBtn);
   }
 

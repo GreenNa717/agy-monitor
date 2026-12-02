@@ -9,6 +9,7 @@ import { DEFAULT_HOST_MEMORY_SLIM, normalizeHostMemorySlim } from './memory_mana
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const VALID_LANGUAGES = new Set(['zh-CN', 'en']);
 export const VALID_WP_FITS = new Set(['cover', 'contain']);
+export const VALID_UI_STYLES = new Set(['minimal', 'classic']);
 
 const ALLOWED_IMAGE_MIMES = new Map([
   ['image/png', 'png'],
@@ -279,6 +280,7 @@ function defaultThemesState() {
     dim: 0,
     radius: 10,
     fit: 'cover',
+    uiStyle: 'minimal',
   };
 }
 
@@ -878,6 +880,7 @@ export function createStorage(paths) {
       dim: clampInt(safeRaw.dim, 0, 85, base.dim),
       radius: clampInt(safeRaw.radius, 4, 18, base.radius),
       fit: VALID_WP_FITS.has(safeRaw.fit) ? safeRaw.fit : base.fit,
+      uiStyle: VALID_UI_STYLES.has(safeRaw.uiStyle) ? safeRaw.uiStyle : base.uiStyle,
     };
   }
 
@@ -906,6 +909,7 @@ export function createStorage(paths) {
       dim: state.dim,
       radius: state.radius,
       fit: state.fit,
+      uiStyle: VALID_UI_STYLES.has(state.uiStyle) ? state.uiStyle : 'minimal',
     };
   }
 

@@ -154,6 +154,8 @@ async function requestQuotaJson(apiFetch, url) {
  */
 export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = true, deferStart = false } = {}) {
   const container = document.getElementById("quotaCardsStrip");
+  const footerBar = document.getElementById("quotaFooterBar");
+  const minimalSourceEl = document.getElementById("quotaMinimalSource");
 
   let translator = t;
   let enabled = initialEnabled !== false;
@@ -297,12 +299,17 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
   }
 
   function syncCardLayoutClass() {
-    const usageCard = container?.closest?.(".token-usage-card") || null;
+    const usageCard =
+      container?.closest?.(".token-usage-card") ||
+      (typeof document !== "undefined" ? document.querySelector(".token-usage-card") : null);
     if (usageCard) {
       usageCard.classList.toggle("is-quota-disabled", !enabled);
     }
     if (container) {
       container.hidden = !enabled;
+    }
+    if (footerBar) {
+      footerBar.hidden = !enabled;
     }
   }
 
@@ -354,6 +361,13 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
     if (renderSig === lastQuotaRenderSig) return;
     lastQuotaRenderSig = renderSig;
 
+    if (minimalSourceEl) {
+      minimalSourceEl.textContent =
+        state.source === "official_statusline"
+          ? tr("quota.minimalSourceCli", "官方 CLI")
+          : tr("quota.minimalSourceLocal", "本机官方");
+    }
+
     container.innerHTML = "";
 
     groupsToRender.forEach((group) => {
@@ -382,10 +396,59 @@ export function createQuotaCards({ apiFetch, t, onQuotaUpdate, initialEnabled = 
 
       const rows = document.createElement("div");
       rows.className = "quota-card-rows";
-      rows.appendChild(buildRowElement(group, group.fiveHour || null, "5h", nowMs));
-      rows.appendChild(buildRowElement(group, group.weekly || null, "weekly", nowMs));
+      const row5h = buildRowElement(group, group.fiveHour || null, "5h", nowMs);
+      const rowWk = buildRowElement(group, group.weekly || null, "weekly", nowMs);
+      rows.appendChild(row5h);
+      rows.appendChild(rowWk);
 
+      // Minimal monochrome horizontal quota bar + concise 5h/weekly readout
+      const b5 = group.fiveHour || null;
+      const bw = group.weekly || null;
+      const pct5 =
+        state.phase === "ready" && b5 && !b5.disabled && Number.isFinite(Number(b5.remainingPct))
+          ? Math.max(0, Math.min(100, Math.round(Number(b5.remainingPct))))
+          : null;
+      const pctW =
+        state.phase === "ready" && bw && !bw.disabled && Number.isFinite(Number(bw.remainingPct))
+          ? Math.max(0, Math.min(100, Math.round(Number(bw.remainingPct))))
+          : null;
+      const barPct = pct5 !== null ? pct5 : pctW !== null ? pctW : 0;
+
+      const minTrack = document.createElement("span");
+      minTrack.className = "quota-minimal-track";
+      const minFill = document.createElement("span");
+      minFill.className = "quota-minimal-fill";
+      minFill.style.width = `${barPct}%`;
+      minTrack.appendChild(minFill);
+
+      const minReadout = document.createElement("span");
+      minReadout.className = "quota-minimal-readout";
+      const part5 = document.createElement("span");
+      part5.className = "quota-minimal-pair";
+      part5.textContent = "5h ";
+      const strong5 = document.createElement("strong");
+      strong5.textContent = pct5 !== null ? `${pct5}%` : "—";
+      part5.appendChild(strong5);
+
+      const sep = document.createElement("span");
+      sep.className = "quota-minimal-sep";
+      sep.textContent = " · ";
+
+      const partW = document.createElement("span");
+      partW.className = "quota-minimal-pair";
+      partW.textContent = "周 ";
+      const strongW = document.createElement("strong");
+      strongW.textContent = pctW !== null ? `${pctW}%` : "—";
+      partW.appendChild(strongW);
+
+      minReadout.appendChild(part5);
+      minReadout.appendChild(sep);
+      minReadout.appendChild(partW);
+
+      card.title = [row5h.title, rowWk.title].filter(Boolean).join("\n\n");
       card.appendChild(head);
+      card.appendChild(minTrack);
+      card.appendChild(minReadout);
       card.appendChild(rows);
 
       card.addEventListener("click", () => {

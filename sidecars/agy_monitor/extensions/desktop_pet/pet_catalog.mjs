@@ -261,6 +261,7 @@ async function fetchPackZipBuffer(url, { fetchImpl = proxyAwareFetch, allowAnyUr
         method: 'GET',
         headers: { 'User-Agent': 'agy-monitor-pet-downloader' },
         redirect: 'follow',
+        timeoutMs,
         signal: controller.signal,
       });
       if ([301, 302, 303, 307, 308].includes(res.status)) {

@@ -7,6 +7,15 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const CX = 80;
 const CY = 80;
 const RADIUS = 68;
+const RING_R = 62;
+const RING_CIRC = 2 * Math.PI * RING_R;
+
+function formatShortTokens(val) {
+  const n = Math.max(0, Math.round(Number(val) || 0));
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
+}
 
 const WINDOW_CAPS = [
   { key: "256k", cap: 256000 },
@@ -100,7 +109,11 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
   const tooltipCount = document.getElementById("pieTooltipCount");
   const tooltipPct = document.getElementById("pieTooltipPct");
   const summaryLine = document.getElementById("contextSummaryLine");
+  const pieCenterPctEl = document.getElementById("pieCenterPct");
+  const pieCenterCapEl = document.getElementById("pieCenterCap");
+  const ctxRemainingValEl = document.getElementById("ctxRemainingVal");
   const windowSelector = document.getElementById("windowSelector");
+  const windowSegGroup = document.getElementById("windowSegGroup");
   const windowBadgeBtn = document.getElementById("windowBadgeBtn");
   const windowBadgeLabel = document.getElementById("windowBadgeLabel");
   const windowDropdown = document.getElementById("windowDropdown");
@@ -130,6 +143,10 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
   const sliceEls = new Map();
   const legendEls = new Map();
   const legendLabelEls = new Map();
+  const legendShortEls = new Map();
+  const legendValEls = new Map();
+  let ringArcEl = null;
+  let lastCapUsed = { cap: 512000, totalUsed: 0 };
   const cleanups = [];
 
   const tr = (key, fallback, vars) => translate(translator, key, fallback, vars);
@@ -151,6 +168,38 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
       default:
         return tr("pie.segRemaining", "剩余可用");
     }
+  }
+
+  function getShortSegmentLabel(id) {
+    switch (id) {
+      case "systemBase":
+        return tr("pie.shortSystem", "系统");
+      case "rulesAddon":
+        return tr("pie.shortRules", "规则");
+      case "userHistory":
+        return tr("pie.shortUser", "对话");
+      case "toolsAndOutputs":
+        return tr("pie.shortTools", "工具");
+      default:
+        return tr("pie.segRemaining", "剩余");
+    }
+  }
+
+  function renderRingCenter(sliceOverride = null) {
+    if (!pieCenterPctEl || !pieCenterCapEl) return;
+    if (sliceOverride) {
+      pieCenterPctEl.textContent = formatShortTokens(sliceOverride.value);
+      pieCenterPctEl.classList.add("is-hover-val");
+      pieCenterCapEl.textContent = getShortSegmentLabel(sliceOverride.id);
+      return;
+    }
+    const cap = lastCapUsed.cap || activeCap || 512000;
+    const used = lastCapUsed.totalUsed || 0;
+    const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
+    pieCenterPctEl.textContent = `${pct}%`;
+    pieCenterPctEl.classList.remove("is-hover-val");
+    const cfg = resolveWindowConfig(cap);
+    pieCenterCapEl.textContent = `${formatShortTokens(used)} / ${cfg.key}`;
   }
 
   function resolveConfiguredRulesTokens() {
@@ -219,7 +268,21 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
   }
 
   function updateSummaryAndLegend(cap, totalUsed) {
+    lastCapUsed = { cap, totalUsed };
     const pct = cap > 0 ? Math.round((totalUsed / cap) * 100) : 0;
+    if (ringArcEl) {
+      const clampedFrac = cap > 0 ? Math.max(0, Math.min(1, totalUsed / cap)) : 0;
+      const offset = RING_CIRC * (1 - clampedFrac);
+      ringArcEl.setAttribute("stroke-dasharray", RING_CIRC.toFixed(2));
+      ringArcEl.setAttribute("stroke-dashoffset", offset.toFixed(2));
+    }
+    if (!hoveredSliceId) {
+      renderRingCenter(null);
+    }
+    if (ctxRemainingValEl) {
+      const rem = Math.max(0, Math.round(cap - totalUsed));
+      ctxRemainingValEl.textContent = `${rem.toLocaleString("en-US")} tok`;
+    }
     if (summaryLine) {
       summaryLine.textContent = tr("pie.summaryFormat", "{used} / {cap} ({pct}%)", {
         used: Math.round(totalUsed).toLocaleString("en-US"),
@@ -233,6 +296,14 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
       const labelEl = legendLabelEls.get(slice.id);
       if (labelEl) {
         labelEl.textContent = slice.label;
+      }
+      const shortEl = legendShortEls.get(slice.id);
+      if (shortEl) {
+        shortEl.textContent = getShortSegmentLabel(slice.id);
+      }
+      const valEl = legendValEls.get(slice.id);
+      if (valEl) {
+        valEl.textContent = formatShortTokens(slice.value);
       }
       const legendEl = legendEls.get(slice.id);
       if (legendEl) {
@@ -267,6 +338,7 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
     stage.classList.add("has-hover");
     sliceEls.forEach((el, id) => el.classList.toggle("is-hovered", id === slice.id));
     legendEls.forEach((el, id) => el.classList.toggle("is-hovered", id === slice.id));
+    renderRingCenter(slice);
 
     const pct = activeCap > 0 ? ((slice.value / activeCap) * 100).toFixed(1) : "0.0";
     const numStr = Math.round(slice.value).toLocaleString("en-US");
@@ -313,6 +385,7 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
     stage.classList.remove("has-hover");
     sliceEls.forEach((el) => el.classList.remove("is-hovered"));
     legendEls.forEach((el) => el.classList.remove("is-hovered"));
+    renderRingCenter(null);
     tooltip.classList.remove("is-visible");
     tooltip.setAttribute("aria-hidden", "true");
   }
@@ -330,6 +403,15 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
         const isCurrent = optCap === cfg.cap || optKey === cfg.key;
         opt.classList.toggle("is-active", isCurrent);
         opt.setAttribute("aria-selected", String(isCurrent));
+      });
+    }
+    if (windowSegGroup) {
+      windowSegGroup.querySelectorAll(".window-seg-btn").forEach((btn) => {
+        const optCap = Number(btn.getAttribute("data-cap"));
+        const optKey = btn.getAttribute("data-window");
+        const isCurrent = optCap === cfg.cap || optKey === cfg.key;
+        btn.classList.toggle("is-active", isCurrent);
+        btn.setAttribute("aria-selected", String(isCurrent));
       });
     }
   }
@@ -381,6 +463,32 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
     slices = built.list;
     currentAngles = computeTargetAngles(slices, built.cap, built.totalUsed);
 
+    const ringGroup = document.createElementNS(SVG_NS, "g");
+    ringGroup.setAttribute("class", "pie-ring-group");
+    const ringTrack = document.createElementNS(SVG_NS, "circle");
+    ringTrack.setAttribute("class", "pie-ring-track");
+    ringTrack.setAttribute("cx", String(CX));
+    ringTrack.setAttribute("cy", String(CY));
+    ringTrack.setAttribute("r", String(RING_R));
+    ringTrack.setAttribute("fill", "none");
+    ringTrack.setAttribute("stroke-width", "10");
+    ringGroup.appendChild(ringTrack);
+
+    const ringArc = document.createElementNS(SVG_NS, "circle");
+    ringArc.setAttribute("class", "pie-ring-arc");
+    ringArc.setAttribute("cx", String(CX));
+    ringArc.setAttribute("cy", String(CY));
+    ringArc.setAttribute("r", String(RING_R));
+    ringArc.setAttribute("fill", "none");
+    ringArc.setAttribute("stroke-width", "10");
+    ringArc.setAttribute("stroke-linecap", "round");
+    ringArc.setAttribute("transform", `rotate(-90 ${CX} ${CY})`);
+    ringArc.setAttribute("stroke-dasharray", RING_CIRC.toFixed(2));
+    ringArc.setAttribute("stroke-dashoffset", RING_CIRC.toFixed(2));
+    ringGroup.appendChild(ringArc);
+    ringArcEl = ringArc;
+    svg.appendChild(ringGroup);
+
     slices.forEach((slice) => {
       const path = document.createElementNS(SVG_NS, "path");
       path.setAttribute("fill", slice.color);
@@ -412,14 +520,26 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
       labelSpan.className = "legend-label";
       labelSpan.textContent = slice.label;
 
+      const shortSpan = document.createElement("span");
+      shortSpan.className = "legend-short-label";
+      shortSpan.textContent = getShortSegmentLabel(slice.id);
+
+      const valSpan = document.createElement("span");
+      valSpan.className = "legend-value";
+      valSpan.textContent = formatShortTokens(slice.value);
+
       legendItem.appendChild(swatch);
       legendItem.appendChild(labelSpan);
+      legendItem.appendChild(shortSpan);
+      legendItem.appendChild(valSpan);
       legendItem.addEventListener("mouseenter", () => showSliceHover(slice.id));
       legendItem.addEventListener("mouseleave", clearSliceHover);
 
       legend.appendChild(legendItem);
       legendEls.set(slice.id, legendItem);
       legendLabelEls.set(slice.id, labelSpan);
+      legendShortEls.set(slice.id, shortSpan);
+      legendValEls.set(slice.id, valSpan);
     });
 
     applyAngles(currentAngles);
@@ -443,43 +563,59 @@ export function createContextPie({ apiFetch, t, onWindowCapChange, onToast } = {
     windowBadgeBtn.addEventListener("click", onBadgeClick);
     cleanups.push(() => windowBadgeBtn.removeEventListener("click", onBadgeClick));
 
+    const selectWindowCap = async (rawCap) => {
+      const nextCfg = resolveWindowConfig(rawCap);
+      setDropdownOpen(false);
+      if (nextCfg.cap === activeCap || isSavingCap) return;
+
+      const prevCap = activeCap;
+      syncWindowBadge(nextCfg.cap);
+      animatePieRefresh();
+
+      isSavingCap = true;
+      try {
+        const resp = await requestJson(apiFetch, "/api/preferences/window-cap", {
+          method: "POST",
+          body: JSON.stringify({ windowCap: nextCfg.cap }),
+        });
+        if (resp?.ok === false) {
+          throw new Error(resp.reason || resp.error || "save failed");
+        }
+        onWindowCapChange?.(nextCfg.cap);
+        onToast?.(
+          tr("pie.windowSaved", "已切换上下文窗口上限为 {label}", { label: nextCfg.key }),
+          "success"
+        );
+      } catch (err) {
+        syncWindowBadge(prevCap);
+        animatePieRefresh();
+        onToast?.(tr("pie.windowSaveFailed", "保存窗口上限失败"), "error");
+      } finally {
+        isSavingCap = false;
+      }
+    };
+
     windowDropdown.querySelectorAll(".window-option").forEach((opt) => {
       const onOptClick = async (e) => {
         e.stopPropagation();
         const rawCap = opt.getAttribute("data-cap") || opt.getAttribute("data-window");
-        const nextCfg = resolveWindowConfig(rawCap);
-        setDropdownOpen(false);
-        if (nextCfg.cap === activeCap || isSavingCap) return;
-
-        const prevCap = activeCap;
-        syncWindowBadge(nextCfg.cap);
-        animatePieRefresh();
-
-        isSavingCap = true;
-        try {
-          const resp = await requestJson(apiFetch, "/api/preferences/window-cap", {
-            method: "POST",
-            body: JSON.stringify({ windowCap: nextCfg.cap }),
-          });
-          if (resp?.ok === false) {
-            throw new Error(resp.reason || resp.error || "save failed");
-          }
-          onWindowCapChange?.(nextCfg.cap);
-          onToast?.(
-            tr("pie.windowSaved", "已切换上下文窗口上限为 {label}", { label: nextCfg.key }),
-            "success"
-          );
-        } catch (err) {
-          syncWindowBadge(prevCap);
-          animatePieRefresh();
-          onToast?.(tr("pie.windowSaveFailed", "保存窗口上限失败"), "error");
-        } finally {
-          isSavingCap = false;
-        }
+        await selectWindowCap(rawCap);
       };
       opt.addEventListener("click", onOptClick);
       cleanups.push(() => opt.removeEventListener("click", onOptClick));
     });
+
+    if (windowSegGroup) {
+      windowSegGroup.querySelectorAll(".window-seg-btn").forEach((btn) => {
+        const onSegClick = async (e) => {
+          e.stopPropagation();
+          const rawCap = btn.getAttribute("data-cap") || btn.getAttribute("data-window");
+          await selectWindowCap(rawCap);
+        };
+        btn.addEventListener("click", onSegClick);
+        cleanups.push(() => btn.removeEventListener("click", onSegClick));
+      });
+    }
 
     const onDocClick = (e) => {
       if (!windowSelector.contains(e.target)) {

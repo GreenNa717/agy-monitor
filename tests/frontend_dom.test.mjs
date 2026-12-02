@@ -777,22 +777,43 @@ test('mountMonitorApp E2E DOM behavior: Follow Latest, force=1, honest no_baseli
   assert.equal(controller.state.followLatest, false);
   assert.equal(controller.state.lockedConvId, 'conv-latest-1');
 
-  // 6. XSS safety: no <script> or untrusted <img> injected by titles, models, or prompt presets
+  // 6. XSS safety: no <script> or untrusted <img> injected by titles or models; Global Rules UI removed
   const allDomText = document.body.textContent;
   assert.ok(allDomText.includes(xssTitle));
   assert.equal(document.querySelectorAll('script').length, 0);
   const activeSessionEl = document.getElementById('activeSessionsList');
   const tokenModelsEl = document.getElementById('tokenModelsList');
-  const promptDropdownEl = document.getElementById('promptDropdown');
+  assert.equal(document.getElementById('promptSelector'), null);
+  assert.equal(document.getElementById('promptDropdown'), null);
   assert.equal(activeSessionEl.querySelectorAll('img, script').length, 0);
   assert.equal(tokenModelsEl.querySelectorAll('img, script').length, 0);
-  assert.equal(promptDropdownEl.querySelectorAll('img, script').length, 0);
   for (const img of document.querySelectorAll('img')) {
     assert.equal(img.getAttribute('onerror'), null);
     assert.notEqual(img.getAttribute('src'), 'x');
   }
   assert.ok(tokenModelsEl.textContent.includes('历史未记录模型'));
   assert.ok(tokenModelsEl.textContent.includes('未定价参考'));
+
+  // 6b. Interface style lossless toggle (极简新版 minimal <-> 经典旧版 classic) persists via /api/theme/save
+  const uiStyleSelector = document.getElementById('uiStyleSelector');
+  assert.ok(uiStyleSelector);
+  assert.equal(document.documentElement.getAttribute('data-ui-style'), 'minimal');
+  const classicBtn = uiStyleSelector.querySelector('[data-ui-style="classic"]');
+  assert.ok(classicBtn);
+  classicBtn.click();
+  assert.equal(document.documentElement.getAttribute('data-ui-style'), 'classic');
+  assert.equal(document.documentElement.classList.contains('ui-classic'), true);
+  assert.equal(document.documentElement.classList.contains('ui-minimal'), false);
+  const minimalBtn = uiStyleSelector.querySelector('[data-ui-style="minimal"]');
+  minimalBtn.click();
+  assert.equal(document.documentElement.getAttribute('data-ui-style'), 'minimal');
+  assert.equal(document.documentElement.classList.contains('ui-minimal'), true);
+
+  // 6c. Other tab inline changelog renders live 更新 / 当前版本 / 回退 buttons
+  const inlineChangelogEl = document.getElementById('otherInlineChangelogList');
+  assert.ok(inlineChangelogEl);
+  assert.ok(inlineChangelogEl.children.length > 0);
+  assert.ok(inlineChangelogEl.querySelector('[data-changelog-action-version]'));
 
   // 7. Native quota cards strip renders Gemini / GPT&Claude (dropping legacy Argon) with rings and click-to-refresh
   const quotaStripEl = document.getElementById('quotaCardsStrip');

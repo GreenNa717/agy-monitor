@@ -75,7 +75,7 @@
     gap: 8px;
   }
 
-  .subnav-tabs-group {
+  html:not(.ui-minimal) .subnav-tabs-group {
     gap: 12px;
   }
 
@@ -1060,3 +1060,57 @@
 @keyframes petTailWag { 0%, 100% { transform: rotate(-7deg); } 50% { transform: rotate(9deg); } }
 @keyframes petHaloBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
 @keyframes petEyeBlink { 0%, 92%, 100% { transform: scaleY(1); } 95%, 97% { transform: scaleY(0.14); } }
+
+/* ========== Apple Minimalist (html.ui-minimal) Desktop Pet Overrides ========== */
+html.ui-minimal .monitor-pet-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+html.ui-minimal .monitor-pet-panel .theme-section {
+  border-radius: 18px;
+  border: 1px solid var(--m-edge, var(--border-hairline));
+  background: var(--m-glass, var(--bg-surface));
+  box-shadow: var(--m-shadow-card, none);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+}
+
+html.ui-minimal body.has-wallpaper .monitor-pet-panel .theme-section,
+html.ui-minimal body.host-css-shared .monitor-pet-panel .theme-section {
+  backdrop-filter: blur(20px) saturate(128%);
+  -webkit-backdrop-filter: blur(20px) saturate(128%);
+}
+
+html.ui-minimal .pet-quick-btn {
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--m-edge, var(--border-hairline));
+  background: var(--m-glass, var(--bg-control));
+  box-shadow: var(--m-shadow-card, none);
+  transition: background 0.18s var(--apple-ease, ease), border-color 0.18s var(--apple-ease, ease), transform 0.15s var(--apple-ease, ease);
+}
+
+html.ui-minimal .pet-quick-btn:hover {
+  background: var(--m-hover, var(--bg-control-hover));
+  border-color: var(--m-edge-hero, var(--border-subtle));
+  transform: translateY(-0.5px);
+}
+
+html.ui-minimal .pet-card,
+html.ui-minimal .pet-bubble-preset-chip,
+html.ui-minimal .pet-bubble-var-chip {
+  border-radius: 12px;
+  border-color: var(--m-edge-soft, var(--border-hairline));
+  background: var(--m-mid, var(--bg-surface));
+  transition: border-color 0.18s var(--apple-ease, ease), transform 0.18s var(--apple-ease, ease), background 0.18s var(--apple-ease, ease);
+}
+
+html.ui-minimal .pet-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--m-edge-hero, var(--border-subtle));
+}

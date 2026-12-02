@@ -38,7 +38,7 @@ function loadRawFs() {
 
 const { fs, fsp } = loadRawFs();
 
-export const NATIVE_HUD_VERSION = '2.3.2';
+export const NATIVE_HUD_VERSION = '2.3.7';
 export const NATIVE_HUD_HEARTBEAT_TTL_MS = 14_000;
 export const HOST_WALLPAPER_STYLE_ID = 'agy-monitor-cdp-theme';
 
@@ -1163,11 +1163,11 @@ ${composerSurfaceBlock}
   background-color: transparent !important;
 }
 
-/* Seamless transparent pass-through for AGY Console sidecar iframe */
+/* Seamless transparent pass-through for AGY Console sidecar iframe (yields to fullscreen-cover occlusion) */
 iframe[src*="agy-monitor"],
-div:has(> iframe[src*="agy-monitor"]),
-div:has(> div > iframe[src*="agy-monitor"]),
-div:has(> div > div > iframe[src*="agy-monitor"]) {
+div:not([data-agy-mon-layer="fullscreen-cover"]):has(> iframe[src*="agy-monitor"]),
+div:not([data-agy-mon-layer="fullscreen-cover"]):has(> div > iframe[src*="agy-monitor"]),
+div:not([data-agy-mon-layer="fullscreen-cover"]):has(> div > div > iframe[src*="agy-monitor"]) {
   background-color: transparent !important;
   background: transparent !important;
 }
@@ -1186,6 +1186,42 @@ div:has(> div > div > iframe[src*="agy-monitor"]) {
 [data-agy-mon-layer="surface-soft"] {
   background-color: var(--agy-host-soft-bg) !important;
   background-image: none !important;
+}
+
+/* Fullscreen sidecar / overlay occlusion: completely blocks underlying chat header, messages,
+   and composer while painting the exact continuous wallpaper + veil seamlessly */
+html [data-agy-mon-layer="fullscreen-cover"] {
+  background-color: var(--agy-host-canvas-bg) !important;
+  isolation: isolate !important;
+}
+
+html [data-agy-mon-layer="fullscreen-cover"][data-agy-mon-pos="rel"] {
+  position: relative !important;
+}
+
+html [data-agy-mon-layer="fullscreen-cover"]::before {
+  content: "" !important;
+  position: absolute !important;
+  inset: ${!liteMode && blur > 0 ? '-16px' : '0'} !important;
+  ${!liteMode && blur > 0 ? 'clip-path: inset(16px) !important;' : ''}
+  z-index: -2 !important;
+  pointer-events: none !important;
+  background-image: var(--agy-wp-url) !important;
+  background-position: center center !important;
+  background-repeat: no-repeat !important;
+  background-size: ${fit} !important;
+  ${liteMode ? '' : 'background-attachment: fixed !important;'}
+  opacity: ${wpOpacity} !important;
+  filter: ${!liteMode && blur > 0 ? `blur(${blur}px)` : 'none'} !important;
+}
+
+html [data-agy-mon-layer="fullscreen-cover"]::after {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: -1 !important;
+  pointer-events: none !important;
+  background: var(--agy-host-veil-bg) !important;
 }
 
 ${stickyHeadersBlock}
@@ -1213,7 +1249,7 @@ export function buildNativeWallpaperEngineScript() {
   }
 
   function ensureLayerEngine() {
-    if (window.__agyMonLayerEngine && window.__agyMonLayerEngine.version !== 6) {
+    if (window.__agyMonLayerEngine && window.__agyMonLayerEngine.version !== 10) {
       try { window.__agyMonLayerEngine.stop(); } catch (e) {}
     }
     if (!window.__agyMonLayerEngine) {
@@ -1265,8 +1301,27 @@ export function buildNativeWallpaperEngineScript() {
         IFRAME: 1, WEBVIEW: 1, PRE: 1, CODE: 1, TABLE: 1,
         BUTTON: 1, INPUT: 1, TEXTAREA: 1, SELECT: 1, A: 1
       };
-      var PROTECT_SEL = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="tooltip"],[data-radix-popper-content-wrapper],[data-sonner-toast],.monaco-hover,.suggest-widget,.quick-input-widget,.context-view,.surface-composer,.surface-composer-card,.agy-user-bubble,pre,code,#agy-monitor-native-hud,#agy-monitor-native-hud-portal,#agy-monitor-cdp-hud';
+      var PROTECT_SEL = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[role="tooltip"],[data-radix-popper-content-wrapper],[data-sonner-toast],.monaco-hover,.suggest-widget,.quick-input-widget,.context-view,.surface-composer,.surface-composer-card,.agy-user-bubble,pre,code,#agy-monitor-native-hud,#agy-monitor-native-hud-portal,#agy-monitor-cdp-hud,[data-testid*="browser-view"],[data-testid*="browser-pane"],[data-testid*="browser-overlay"],[data-testid*="webview"]';
       var LANDMARK_SEL = 'header,nav,aside,main,footer,[role="main"],[role="navigation"],[role="complementary"],[role="banner"],[role="contentinfo"],.part,.pane-body,.editor-group-container,.tabs-and-actions-container,.breadcrumbs-control,.pointer-events-none,.sticky,[style*="sticky"]';
+
+      function isEmbeddedBrowserContainer(node, rect) {
+        if (!node || !node.querySelector || !rect) return false;
+        try {
+          var embed = node.querySelector('webview, iframe');
+          if (!embed) return false;
+          if (embed.tagName === 'IFRAME') {
+            var src = String(embed.getAttribute('src') || '').toLowerCase();
+            if (src.indexOf('agy-monitor') >= 0 || src.indexOf('agy_monitor') >= 0) return false;
+          }
+          var er = embed.getBoundingClientRect ? embed.getBoundingClientRect() : null;
+          if (er && er.width > 80 && er.height > 80) {
+            if (Math.abs(rect.width - er.width) <= 24 && Math.abs(rect.height - er.height) <= 56) {
+              return true;
+            }
+          }
+        } catch (e) {}
+        return false;
+      }
 
       function evaluateNode(node, vw, vh) {
         if (!node || node.nodeType !== 1) return 0;
@@ -1276,8 +1331,11 @@ export function buildNativeWallpaperEngineScript() {
 
         var rect = node.getBoundingClientRect();
         if (!rect || rect.width < 44 || rect.height < 10) return 0;
+        if (isEmbeddedBrowserContainer(node, rect)) return 0;
 
         var st = window.getComputedStyle(node);
+        // Never strip real image/media/preview backgrounds (background-image: url(...))
+        if (st.backgroundImage && st.backgroundImage.indexOf('url(') >= 0) return 0;
         // Protect sticky headers from being turned transparent & auto-apply viewport-aligned wallpaper mask
         if (st.position === 'sticky') {
           var inSidebarNav = Boolean(node.closest && node.closest('[role="navigation"]'));
@@ -1361,11 +1419,166 @@ export function buildNativeWallpaperEngineScript() {
       window.addEventListener('compositionend', onWpCompEnd, true);
       window.addEventListener('blur', onWpCompEnd);
 
+      var CHAT_GUARD_SEL = '[role="navigation"],textarea,[contenteditable="true"],.surface-composer,.surface-composer-card,#antigravity\\\\.agentSidePanelInputBox';
+
+      function isOverlayRootSafe(el) {
+        if (!el || el.nodeType !== 1) return false;
+        if (el === document.body || el === document.documentElement) return false;
+        if (el.id === 'root' || el.id === 'app') return false;
+        if (SKIP_TAGS[el.tagName]) return false;
+        if (el.closest && el.closest(PROTECT_SEL)) return false;
+        try {
+          if (el.querySelector && el.querySelector(CHAT_GUARD_SEL)) return false;
+        } catch (e) {}
+        return true;
+      }
+
+      function getLeftSidebarRightEdge(vw, vh) {
+        var navRight = 0;
+        try {
+          var navs = document.querySelectorAll('[role="navigation"]');
+          for (var ni = 0; ni < navs.length; ni++) {
+            var nr = navs[ni].getBoundingClientRect ? navs[ni].getBoundingClientRect() : null;
+            if (!nr || nr.width < 44 || nr.height < vh * 0.35) continue;
+            if (nr.left > 32 || nr.right > vw * 0.45) continue;
+            var nst = window.getComputedStyle(navs[ni]);
+            if (nst.display === 'none' || nst.visibility === 'hidden' || parseFloat(nst.opacity) <= 0.05) continue;
+            if (nr.right > navRight) navRight = nr.right;
+          }
+        } catch (e) {}
+        return navRight;
+      }
+
+      function overlapsUnderlyingChat(fr) {
+        try {
+          var chatNodes = document.querySelectorAll('.surface-composer, .surface-composer-card, #antigravity\\\\.agentSidePanelInputBox');
+          for (var ci = 0; ci < chatNodes.length; ci++) {
+            var cr = chatNodes[ci].getBoundingClientRect ? chatNodes[ci].getBoundingClientRect() : null;
+            if (!cr || cr.width < 80 || cr.height < 24) continue;
+            var cst = window.getComputedStyle(chatNodes[ci]);
+            if (cst.display === 'none' || cst.visibility === 'hidden' || parseFloat(cst.opacity) <= 0.05) continue;
+            var overlapW = Math.min(fr.right, cr.right) - Math.max(fr.left, cr.left);
+            var overlapH = Math.min(fr.bottom, cr.bottom) - Math.max(fr.top, cr.top);
+            if (overlapW >= 60 && overlapH >= 20) return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+
+      function findExclusiveSidecarWrapper(frameEl, fr) {
+        var best = null;
+        var bestRect = null;
+        var cur = frameEl ? frameEl.parentElement : null;
+        for (var depth = 0; depth < 8 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+          if (!isOverlayRootSafe(cur)) break;
+          var cr = cur.getBoundingClientRect ? cur.getBoundingClientRect() : null;
+          if (
+            cr &&
+            Math.abs(cr.left - fr.left) <= 24 &&
+            Math.abs(cr.right - fr.right) <= 24 &&
+            cr.top >= fr.top - 72 &&
+            cr.top <= fr.top + 8 &&
+            Math.abs(cr.bottom - fr.bottom) <= 24
+          ) {
+            best = cur;
+            bestRect = cr;
+          }
+          cur = cur.parentElement;
+        }
+        return best ? { el: best, rect: bestRect } : null;
+      }
+
+      function detectFullscreenOverlays(vw, vh) {
+        var nextCovers = new Set();
+        var fullAgyFrames = [];
+        var navRight = getLeftSidebarRightEdge(vw, vh);
+        var availW = Math.max(240, vw - navRight);
+        try {
+          var frames = document.querySelectorAll('iframe[src*="agy-monitor"]');
+          for (var fi = 0; fi < frames.length; fi++) {
+            var fr = frames[fi].getBoundingClientRect ? frames[fi].getBoundingClientRect() : null;
+            if (!fr || fr.width < 320 || fr.height < vh * 0.60) continue;
+            var fst = window.getComputedStyle(frames[fi]);
+            if (fst.display === 'none' || fst.visibility === 'hidden' || parseFloat(fst.opacity) <= 0.1) continue;
+            var coversFullMainArea = fr.left <= navRight + 56 && fr.width >= availW * 0.78;
+            var coversChatPane = overlapsUnderlyingChat(fr);
+            if (!coversFullMainArea && !coversChatPane) continue;
+            fullAgyFrames.push({ el: frames[fi], rect: fr });
+          }
+        } catch (e) {}
+
+        // Strictly no-op in normal split mode (neither covers main area from navRight nor overlaps chat composer).
+        // In fullscreen mode (both sidebar-collapsed and sidebar-expanded), occlude ONLY:
+        // 1) the exclusive wrapper ancestor around the agy-monitor iframe (verified zero chat/nav descendants), and
+        // 2) the slim <= 64px top tab bar directly above the iframe if not already covered by the wrapper.
+        for (var k = 0; k < fullAgyFrames.length; k++) {
+          var fNode = fullAgyFrames[k].el;
+          var fRect = fullAgyFrames[k].rect;
+          var panelWrap = findExclusiveSidecarWrapper(fNode, fRect);
+          if (panelWrap && panelWrap.el) {
+            nextCovers.add(panelWrap.el);
+          }
+          var headerAlreadyCovered = Boolean(panelWrap && panelWrap.rect && panelWrap.rect.top <= fRect.top - 24);
+          if (!headerAlreadyCovered && fRect.top > 24 && fRect.top < 120 && typeof document.elementFromPoint === 'function') {
+            var probeY = Math.max(12, Math.floor(fRect.top - 18));
+            var probeXs = [
+              Math.floor(fRect.left + Math.min(120, fRect.width * 0.25)),
+              Math.floor(fRect.left + fRect.width * 0.5)
+            ];
+            var hBest = null;
+            var hBestWidth = 0;
+            for (var pxi = 0; pxi < probeXs.length; pxi++) {
+              var hEl = document.elementFromPoint(probeXs[pxi], probeY);
+              var hCur = hEl;
+              while (hCur && hCur !== document.body && hCur !== document.documentElement) {
+                if (!isOverlayRootSafe(hCur)) break;
+                var hr = hCur.getBoundingClientRect ? hCur.getBoundingClientRect() : null;
+                if (
+                  hr &&
+                  hr.top <= 80 &&
+                  hr.height >= 24 &&
+                  hr.height <= 64 &&
+                  hr.left >= fRect.left - 32 &&
+                  hr.width >= fRect.width * 0.50 &&
+                  hr.width >= hBestWidth
+                ) {
+                  hBest = hCur;
+                  hBestWidth = hr.width;
+                }
+                hCur = hCur.parentElement;
+              }
+            }
+            if (hBest) nextCovers.add(hBest);
+          }
+        }
+
+        var prevCovers = document.querySelectorAll('[data-agy-mon-layer="fullscreen-cover"]');
+        for (var pi = 0; pi < prevCovers.length; pi++) {
+          if (!nextCovers.has(prevCovers[pi])) {
+            prevCovers[pi].removeAttribute('data-agy-mon-layer');
+            prevCovers[pi].removeAttribute('data-agy-mon-pos');
+          }
+        }
+
+        nextCovers.forEach(function (el) {
+          el.setAttribute('data-agy-mon-layer', 'fullscreen-cover');
+          try {
+            if (window.getComputedStyle(el).position === 'static') {
+              el.setAttribute('data-agy-mon-pos', 'rel');
+            } else {
+              el.removeAttribute('data-agy-mon-pos');
+            }
+          } catch (e) {}
+        });
+        return nextCovers.size;
+      }
+
       function scanLayers() {
         if (document.hidden || isWpComposing) return 0;
         var vw = window.innerWidth || 0;
         var vh = window.innerHeight || 0;
         if (vw < 300 || vh < 200) return 0;
+        var tagged = detectFullscreenOverlays(vw, vh);
         var xs = [
           12, Math.floor(vw * 0.14), Math.floor(vw * 0.34),
           Math.floor(vw * 0.56), Math.floor(vw * 0.78), Math.max(0, vw - 16)
@@ -1375,7 +1588,6 @@ export function buildNativeWallpaperEngineScript() {
           Math.floor(vh * 0.76), Math.max(0, vh - 16)
         ];
         var seen = new Set();
-        var tagged = 0;
         for (var xi = 0; xi < xs.length; xi++) {
           for (var yi = 0; yi < ys.length; yi++) {
             var stack = document.elementsFromPoint(xs[xi], ys[yi]);
@@ -1516,8 +1728,20 @@ export function buildNativeWallpaperEngineScript() {
         layerObserver.observe(document.body, { childList: true, subtree: true });
       }
 
+      var topClickTimerA = null;
+      var topClickTimerB = null;
+      var onTopBarClick = function (e) {
+        if (document.hidden || isWpComposing) return;
+        if (!e || typeof e.clientY !== 'number' || e.clientY > 96) return;
+        if (topClickTimerA) clearTimeout(topClickTimerA);
+        if (topClickTimerB) clearTimeout(topClickTimerB);
+        topClickTimerA = setTimeout(function () { topClickTimerA = null; scanLayers(); }, 80);
+        topClickTimerB = setTimeout(function () { topClickTimerB = null; scanLayers(); }, 260);
+      };
+      window.addEventListener('click', onTopBarClick, { capture: true, passive: true });
+
       window.__agyMonLayerEngine = {
-        version: 6,
+        version: 10,
         throttleMs: MUT_THROTTLE_MS,
         scan: scanLayers,
         stop: function () {
@@ -1525,16 +1749,20 @@ export function buildNativeWallpaperEngineScript() {
           if (mutTimer) { clearTimeout(mutTimer); mutTimer = null; }
           if (mutIdleId && typeof cancelIdleCallback === 'function') { cancelIdleCallback(mutIdleId); mutIdleId = 0; }
           if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = null; }
+          if (topClickTimerA) { clearTimeout(topClickTimerA); topClickTimerA = null; }
+          if (topClickTimerB) { clearTimeout(topClickTimerB); topClickTimerB = null; }
           mutPending = false;
           if (layerObserver) { layerObserver.disconnect(); layerObserver = null; }
           window.removeEventListener('compositionstart', onWpCompStart, true);
           window.removeEventListener('compositionend', onWpCompEnd, true);
           window.removeEventListener('blur', onWpCompEnd);
           window.removeEventListener('resize', onResize);
+          window.removeEventListener('click', onTopBarClick, true);
           document.removeEventListener('visibilitychange', onVisibilityChange);
           var nodes = document.querySelectorAll('[data-agy-mon-layer]');
           for (var i = 0; i < nodes.length; i++) {
             nodes[i].removeAttribute('data-agy-mon-layer');
+            nodes[i].removeAttribute('data-agy-mon-pos');
           }
           delete window.__agyMonLayerEngine;
         }
@@ -1543,10 +1771,27 @@ export function buildNativeWallpaperEngineScript() {
     window.__agyMonLayerEngine.scan();
   }
 
+  function isDisallowedOverlayPage() {
+    try {
+      if (window.frameElement) return true;
+      var p = String(location.pathname || '').toLowerCase();
+      if (
+        p.indexOf('/browser-overlay') >= 0 ||
+        p.indexOf('/browser/') >= 0 ||
+        p.indexOf('/overlay') >= 0 ||
+        p.indexOf('/webview') >= 0 ||
+        p.indexOf('/preview') >= 0
+      ) {
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
   window.__agyMonitorWallpaper = {
     version: VERSION,
     apply: function (cssText) {
-      if (!cssText) return this.remove();
+      if (!cssText || isDisallowedOverlayPage()) return this.remove();
       var el = document.getElementById(STYLE_ID);
       if (!el) {
         el = document.createElement('style');
@@ -3872,23 +4117,32 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
   }
 
   let cachedWpEngineSrc = '';
-  let cachedWpEngineMtime = 0;
-  function getWallpaperEngineSource() {
+  let cachedWpEngineTag = '';
+  function getWallpaperEngineInfo() {
     try {
       if (fs.existsSync(LIVE_WALLPAPER_ENGINE_FILE)) {
         const st = fs.statSync(LIVE_WALLPAPER_ENGINE_FILE);
-        if (st.mtimeMs !== cachedWpEngineMtime || !cachedWpEngineSrc) {
+        const tag = 'live:' + st.mtimeMs + ':' + st.size;
+        if (tag !== cachedWpEngineTag || !cachedWpEngineSrc) {
           cachedWpEngineSrc = fs.readFileSync(LIVE_WALLPAPER_ENGINE_FILE, 'utf8');
-          cachedWpEngineMtime = st.mtimeMs;
+          cachedWpEngineTag = tag;
         }
-        if (cachedWpEngineSrc) return cachedWpEngineSrc;
+        if (cachedWpEngineSrc) return { src: cachedWpEngineSrc, tag: cachedWpEngineTag };
       }
     } catch {}
     try {
       const embedded = path.join(__dirname, 'agy-monitor-wallpaper.js');
-      if (fs.existsSync(embedded)) return fs.readFileSync(embedded, 'utf8');
+      if (fs.existsSync(embedded)) {
+        const st = fs.statSync(embedded);
+        const tag = 'emb:' + st.mtimeMs + ':' + st.size;
+        if (tag !== cachedWpEngineTag || !cachedWpEngineSrc) {
+          cachedWpEngineSrc = fs.readFileSync(embedded, 'utf8');
+          cachedWpEngineTag = tag;
+        }
+        if (cachedWpEngineSrc) return { src: cachedWpEngineSrc, tag: cachedWpEngineTag };
+      }
     } catch {}
-    return '';
+    return { src: '', tag: '' };
   }
 
   let cachedWpCssText = '';
@@ -3937,12 +4191,30 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
     if (!wc || typeof wc.isDestroyed !== 'function' || wc.isDestroyed()) return false;
     try {
       const t = typeof wc.getType === 'function' ? String(wc.getType() || '') : '';
-      if (t === 'webview' || t === 'backgroundPage' || t === 'remote') return false;
+      if (t === 'webview' || t === 'backgroundPage' || t === 'remote' || t === 'offscreen') return false;
+      // Only target a BrowserWindow's primary webContents — NEVER child WebContentsViews
+      // (such as embedded browser panes or transparent browser-agent control overlays).
+      if (electronMod && electronMod.BrowserWindow && typeof electronMod.BrowserWindow.fromWebContents === 'function') {
+        const ownerWin = electronMod.BrowserWindow.fromWebContents(wc);
+        if (!ownerWin || ownerWin.webContents !== wc) return false;
+      }
       const url = typeof wc.getURL === 'function' ? String(wc.getURL() || '') : '';
       if (!/^https:\\/\\/(127\\.0\\.0\\.1|localhost):\\d+\\//i.test(url)) return false;
       const low = url.toLowerCase();
       const pathOnly = low.split(/[?#]/)[0];
-      if (low.startsWith('plugin://') || pathOnly.includes('/sidecar') || pathOnly.includes('agy_monitor') || pathOnly.includes('agy-monitor')) return false;
+      if (
+        low.startsWith('plugin://') ||
+        pathOnly.includes('/sidecar') ||
+        pathOnly.includes('agy_monitor') ||
+        pathOnly.includes('agy-monitor') ||
+        pathOnly.includes('/browser-overlay') ||
+        pathOnly.includes('/browser/') ||
+        pathOnly.includes('/overlay') ||
+        pathOnly.includes('/webview') ||
+        pathOnly.includes('/preview')
+      ) {
+        return false;
+      }
       return true;
     } catch {
       return false;
@@ -3955,6 +4227,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
   const wcLastHudSig = new WeakMap();
   const wcLastProbeAt = new WeakMap();
   const wcAppliedCssTag = new WeakMap();
+  const wcAppliedWpEngineTag = new WeakMap();
   const wcOwnedWallpaper = new WeakSet();
   const wcAppliedI18nTag = new WeakMap();
   const wcOwnedI18n = new WeakSet();
@@ -4121,7 +4394,8 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         }
         return fullPayloadWithGuideJson;
       };
-      const wpEngineSrc = wantNativeWallpaper ? getWallpaperEngineSource() : '';
+      const wpEngine = wantNativeWallpaper ? getWallpaperEngineInfo() : { src: '', tag: '' };
+      const wpEngineSrc = wpEngine.src;
       const wpCss = wantNativeWallpaper ? getWallpaperCssInfo() : { cssText: '', cssTag: '' };
       const hostI18n = wantHostI18n ? getHostI18nInfo() : { src: '', tag: '' };
       const nowLoop = Date.now();
@@ -4215,15 +4489,14 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
             }
           }
 
-          // 2. Scheme 3 Persistent Pure-CSS Wallpaper (differential push by mtime:size tag; probe only when probeDue)
+          // 2. Scheme 3 Persistent Pure-CSS Wallpaper (differential push by mtime:size tag; hot-reloads engine on disk update)
           if (wantNativeWallpaper && wpEngineSrc && wpCss.cssText) {
-            let needApply = wcAppliedCssTag.get(wc) !== wpCss.cssTag;
+            const engineChanged = wcAppliedWpEngineTag.get(wc) !== wpEngine.tag;
+            let needApply = engineChanged || wcAppliedCssTag.get(wc) !== wpCss.cssTag;
             if (!needApply && probeDue) {
               const aliveRes = await wc
                 .executeJavaScript(
-                  'Boolean(window.__agyMonitorWallpaper && window.__agyMonitorWallpaper.version === ' +
-                    JSON.stringify(VERSION) +
-                    ' && window.__agyMonitorWallpaper.isApplied())',
+                  'Boolean(window.__agyMonitorWallpaper && window.__agyMonitorWallpaper.isApplied())',
                   false,
                 )
                 .catch(() => false);
@@ -4232,7 +4505,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
             if (needApply) {
               const wpExpr =
                 '(() => {' +
-                ' if (!window.__agyMonitorWallpaper || window.__agyMonitorWallpaper.version !== ' + JSON.stringify(VERSION) + ') {' +
+                ' if (' + (engineChanged ? 'true' : 'false') + ' || !window.__agyMonitorWallpaper) {' +
                 '   try { (0, eval)(' + JSON.stringify(wpEngineSrc) + '); } catch (e) { return false; }' +
                 ' }' +
                 ' return Boolean(window.__agyMonitorWallpaper && window.__agyMonitorWallpaper.apply(' + JSON.stringify(wpCss.cssText) + '));' +
@@ -4240,6 +4513,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
               const applied = await wc.executeJavaScript(wpExpr, false).catch(() => false);
               if (applied) {
                 wcAppliedCssTag.set(wc, wpCss.cssTag);
+                wcAppliedWpEngineTag.set(wc, wpEngine.tag);
                 wcOwnedWallpaper.add(wc);
                 wallpaperCount += 1;
               }
@@ -4254,6 +4528,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
               )
               .catch(() => {});
             wcAppliedCssTag.delete(wc);
+            wcAppliedWpEngineTag.delete(wc);
             wcOwnedWallpaper.delete(wc);
           }
 
@@ -4358,6 +4633,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
       wcLastHudSig.delete(wc);
       wcLastProbeAt.delete(wc);
       wcAppliedCssTag.delete(wc);
+      wcAppliedWpEngineTag.delete(wc);
       wcAppliedI18nTag.delete(wc);
       if (isHubWebContents(wc)) {
         void syncAllContents(true);
@@ -4373,6 +4649,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         wcLastHudSig.delete(wc);
         wcLastProbeAt.delete(wc);
         wcAppliedCssTag.delete(wc);
+        wcAppliedWpEngineTag.delete(wc);
         wcOwnedWallpaper.delete(wc);
         wcAppliedI18nTag.delete(wc);
         wcOwnedI18n.delete(wc);
@@ -4394,34 +4671,50 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
     reclaimInFlight = true;
     let clearedHttpCache = false;
     let clearedCodeCache = false;
+    let clearedSessions = 0;
     let clearedWebContents = 0;
     let ranMainGc = false;
     try {
-      const defSession = electronMod.session && electronMod.session.defaultSession;
-      if (defSession && req.clearHttpCache !== false && typeof defSession.clearCache === 'function') {
-        await defSession.clearCache().catch(() => {});
-        clearedHttpCache = true;
+      const sessions = new Set();
+      if (electronMod.session && electronMod.session.defaultSession) {
+        sessions.add(electronMod.session.defaultSession);
       }
-      if (defSession && req.clearCodeCache !== false && typeof defSession.clearCodeCaches === 'function') {
-        await defSession.clearCodeCaches({}).catch(() => {});
-        clearedCodeCache = true;
+      const allWcs =
+        electronMod.webContents && typeof electronMod.webContents.getAllWebContents === 'function'
+          ? electronMod.webContents.getAllWebContents()
+          : [];
+      for (const wc of allWcs) {
+        if (!wc || wc.isDestroyed()) continue;
+        if (wc.session) sessions.add(wc.session);
       }
-      if (electronMod.webContents && typeof electronMod.webContents.getAllWebContents === 'function') {
-        for (const wc of electronMod.webContents.getAllWebContents()) {
-          if (!wc || wc.isDestroyed()) continue;
-          try {
-            if (typeof wc.setBackgroundThrottling === 'function') {
-              wc.setBackgroundThrottling(true);
-            }
-            if (req.runGc !== false) {
-              await wc.executeJavaScript(
-                '(() => { try { if (typeof gc === "function") gc(); } catch {} return true; })()',
-                false,
-              ).catch(() => {});
-            }
-            clearedWebContents += 1;
-          } catch {}
-        }
+      for (const sess of sessions) {
+        try {
+          if (req.clearHttpCache !== false && typeof sess.clearCache === 'function') {
+            await sess.clearCache().catch(() => {});
+            clearedHttpCache = true;
+          }
+          if (req.clearCodeCache !== false && typeof sess.clearCodeCaches === 'function') {
+            await sess.clearCodeCaches({}).catch(() => {});
+            clearedCodeCache = true;
+          }
+          clearedSessions += 1;
+        } catch {}
+      }
+      for (const wc of allWcs) {
+        if (!wc || wc.isDestroyed()) continue;
+        try {
+          const isFocused = typeof wc.isFocused === 'function' ? wc.isFocused() : false;
+          if (!isFocused && typeof wc.setBackgroundThrottling === 'function') {
+            wc.setBackgroundThrottling(true);
+          }
+          if (req.runGc !== false) {
+            await wc.executeJavaScript(
+              '(() => { try { if (typeof gc === "function") gc(); } catch {} return true; })()',
+              false,
+            ).catch(() => {});
+          }
+          clearedWebContents += 1;
+        } catch {}
       }
       if (req.runGc !== false && typeof global.gc === 'function') {
         try {
@@ -4434,6 +4727,7 @@ if (globalThis.__AGY_MONITOR_HUD_MAIN_INSTALLED__) {
         ok: true,
         clearedHttpCache,
         clearedCodeCache,
+        clearedSessions,
         clearedWebContents,
         ranMainGc,
         reclaimedAtMs: Date.now(),

@@ -236,7 +236,12 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
     const models = Array.isArray(data.models) ? data.models : [];
 
     if (totalCountEl) {
-      totalCountEl.textContent = Math.round(totalTokens).toLocaleString("en-US");
+      const exactStr = Math.round(totalTokens).toLocaleString("en-US");
+      const isMinimal =
+        typeof document !== "undefined" &&
+        document.documentElement?.classList?.contains("ui-minimal");
+      totalCountEl.textContent = isMinimal ? formatCompactTokens(totalTokens) : exactStr;
+      totalCountEl.title = `${exactStr} tokens`;
     }
     const hasUnpriced = models.some(
       (m) => Boolean(m?.isUnpriced) || m?.estimatedCostUsd === null || m?.estimatedCostUsd === undefined
@@ -271,7 +276,7 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       expandedNames.add(String(models[0].model));
     }
 
-    models.forEach((m) => {
+    models.forEach((m, modelIdx) => {
       const rawModelKey = String(m.model || m.name || "unknown");
       const isUnrecorded = rawModelKey === "__unrecorded__";
       const isUnpriced =
@@ -300,8 +305,9 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
       const barWidth = modelTotal > 0 ? Math.min(100, Math.max(1.5, rawShare)) : 0;
       const isExpanded = expandedNames.has(rawModelKey);
 
+      const tierClass = modelIdx === 0 ? " is-primary" : modelIdx === 1 ? " is-secondary" : " is-tertiary";
       const item = document.createElement("div");
-      item.className = `model-item${isExpanded ? " is-expanded" : ""}`;
+      item.className = `model-item${tierClass}${isExpanded ? " is-expanded" : ""}`;
 
       const headerBtn = document.createElement("button");
       headerBtn.type = "button";

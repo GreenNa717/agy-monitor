@@ -1127,8 +1127,150 @@ function formatSafeProxyLabel(proxyUrlStr) {
   }
 }
 
+function describeTargetService(targetUrl) {
+  try {
+    const host = new URL(String(targetUrl || '')).hostname.toLowerCase();
+    if (host === 'github.com' || host.endsWith('.github.com') || host.endsWith('.githubusercontent.com')) {
+      return 'GitHub 服务';
+    }
+    if (host === 'google.com' || host.endsWith('.google.com') || host.endsWith('.googleapis.com')) {
+      return 'Google 服务';
+    }
+    return host || '远程服务';
+  } catch {
+    return '远程服务';
+  }
+}
+
+function isRetryableDirectConnectError(err) {
+  const code = String(err?.cause?.code || err?.code || '').toUpperCase();
+  const msg = String(err?.cause?.message || err?.message || '');
+  return (
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ENETUNREACH' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ECONNRESET' ||
+    /connect timeout|timed?\s*out|fetch failed/i.test(msg)
+  );
+}
+
+/**
+ * Native Node https/http IPv4 direct fallback: bypasses undici's hardcoded 10s connectTimeout
+ * and soft-router/OpenWrt half-broken IPv6 blackholes when direct `fetch()` times out.
+ */
+async function requestDirectIpv4Fallback(targetUrl, options = {}, timeoutMs = 20000) {
+  let curUrl = String(targetUrl);
+  const method = String(options.method || 'GET').toUpperCase();
+  const followRedirects = options.redirect !== 'manual';
+  const rawHeaders =
+    options.headers instanceof Headers
+      ? Object.fromEntries(options.headers.entries())
+      : options.headers && typeof options.headers === 'object'
+        ? { ...options.headers }
+        : {};
+  let bodyBuf = null;
+  if (options.body !== undefined && options.body !== null) {
+    bodyBuf = Buffer.isBuffer(options.body)
+      ? options.body
+      : typeof options.body === 'string'
+        ? Buffer.from(options.body, 'utf8')
+        : Buffer.from(String(options.body), 'utf8');
+  }
+
+  for (let hop = 0; hop < 5; hop += 1) {
+    const u = new URL(curUrl);
+    const isHttps = u.protocol === 'https:';
+    const mod = isHttps ? https : http;
+    const reqHeaders = { ...rawHeaders };
+    if (bodyBuf && reqHeaders['content-length'] === undefined && reqHeaders['Content-Length'] === undefined) {
+      reqHeaders['content-length'] = String(bodyBuf.length);
+    }
+
+    const resObj = await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve(val);
+      };
+      const req = mod.request(
+        {
+          hostname: u.hostname,
+          port: u.port ? Number(u.port) : isHttps ? 443 : 80,
+          path: `${u.pathname}${u.search}`,
+          method,
+          headers: reqHeaders,
+          family: 4,
+          agent: false,
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const buf = Buffer.concat(chunks);
+            const hdrs = new Headers();
+            for (const [k, v] of Object.entries(res.headers || {})) {
+              if (Array.isArray(v)) {
+                for (const item of v) hdrs.append(k, String(item));
+              } else if (v !== undefined) {
+                hdrs.set(k, String(v));
+              }
+            }
+            const status = Number(res.statusCode || 502);
+            done(null, {
+              ok: status >= 200 && status < 300,
+              status,
+              statusText: res.statusMessage || '',
+              headers: hdrs,
+              async text() {
+                return buf.toString('utf8');
+              },
+              async json() {
+                return JSON.parse(buf.toString('utf8'));
+              },
+              async arrayBuffer() {
+                return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+              },
+            });
+          });
+          res.on('error', (err) => done(err));
+        },
+      );
+      const timer = setTimeout(() => {
+        req.destroy(Object.assign(new Error(`IPv4 直连超时 (${timeoutMs}ms)`), { code: 'ETIMEDOUT' }));
+      }, timeoutMs);
+      timer.unref?.();
+      if (options.signal) {
+        if (options.signal.aborted) {
+          req.destroy(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          return;
+        }
+        const onAbort = () => req.destroy(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      req.on('error', (err) => done(err));
+      if (bodyBuf && hop === 0) req.write(bodyBuf);
+      req.end();
+    });
+
+    if (followRedirects && [301, 302, 303, 307, 308].includes(resObj.status)) {
+      const loc = resObj.headers.get('location');
+      if (loc) {
+        curUrl = new URL(loc, curUrl).toString();
+        continue;
+      }
+    }
+    return resObj;
+  }
+  throw new Error('重定向次数过多');
+}
+
 export async function proxyAwareFetch(targetUrl, options = {}, deps = {}) {
-  const timeoutMs = Math.max(2000, Number(options.timeoutMs) || 15000);
+  const timeoutMs = Math.max(2000, Number(options.timeoutMs) || 20000);
+  const serviceLabel = describeTargetService(targetUrl);
   const directFetch = deps.fetch || fetch;
   const proxyUrl = await resolveSystemProxyUrl(targetUrl, deps);
 
@@ -1150,7 +1292,7 @@ export async function proxyAwareFetch(targetUrl, options = {}, deps = {}) {
       }
       const proxyLabel = formatSafeProxyLabel(proxyUrl);
       const detail = proxyErr?.cause?.message || proxyErr?.message || String(proxyErr);
-      throw new Error(`通过系统代理 (${proxyLabel}) 访问 Google 服务失败：${detail}`);
+      throw new Error(`通过系统代理 (${proxyLabel}) 访问 ${serviceLabel} 失败：${detail}`);
     }
   }
 
@@ -1160,8 +1302,17 @@ export async function proxyAwareFetch(targetUrl, options = {}, deps = {}) {
       signal: options.signal || AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
+    // Soft-router / OpenWrt IPv6 blackhole & undici 10s connectTimeout fallback
+    if (!deps.fetch && isRetryableDirectConnectError(err) && !options.signal?.aborted) {
+      try {
+        return await requestDirectIpv4Fallback(targetUrl, options, Math.max(20000, timeoutMs));
+      } catch (ipv4Err) {
+        const detail4 = ipv4Err?.cause?.message || ipv4Err?.message || String(ipv4Err);
+        throw new Error(`连接 ${serviceLabel} 失败（当前直连/软路由或 TUN 模式，请检查网络出口或代理节点）：${detail4}`);
+      }
+    }
     const detail = err?.cause?.message || err?.cause?.code || err?.message || '网络连接失败';
-    throw new Error(`连接 Google 服务失败（未检测到系统代理，请检查代理软件是否开启）：${detail}`);
+    throw new Error(`连接 ${serviceLabel} 失败（当前直连/软路由或 TUN 模式，请检查网络出口或代理节点）：${detail}`);
   }
 }
 

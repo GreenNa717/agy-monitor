@@ -13,6 +13,16 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.4.1",
+    date: "2026-12-02",
+    title: "极简新版全量重构、全屏壁纸零重叠与紧急内存/软路由修复",
+    items: [
+      "【极简新版】全面推出 **Apple 极简新版 UI** 并支持美化页顶部 **「极简新版 / 经典旧版」** 无损切换；重塑 7 大分页视觉层次、滑动导航与微交互动画、毛玻璃通透感及全分辨率响应式适配，并将 **「其他」** Tab 移至顶栏最末尾（桌宠右侧）；账号页新增 **条形 / 卡片 / 小卡片** 单钮轮切视图；移除冗余全局 Rules 区块并精简「其他」页与内联更新公告。",
+      "【全屏壁纸】原生壁纸引擎升级至 **v10（`2.3.7`）**：排除内置浏览器浮层根治壁纸致浏览器白屏；通过左侧栏感知 + 主对话输入框几何重叠检测，彻底修复全屏（含展开/收起侧栏）底层顶栏、聊天与输入框透出重叠及死黑无壁纸问题，普通分屏零误伤；主进程支持壁纸引擎变更热重载。",
+      "【内存与网络】多浏览器并发或本机内存冲至 ≥97% 高压线时自动穿透 10 分钟冷却紧急回收多会话缓存；`proxyAwareFetch` 新增原生 **IPv4 直连兜底**，绕过软路由/OpenWrt IPv6 黑洞与 10 秒硬超时，修复桌宠包与 GitHub 资源下载失败。",
+    ],
+  },
+  {
     version: "1.4.0",
     date: "2026-12-01",
     title: "上下文优化全套实证降耗、AGY 宿主深度内存瘦身与左侧中文时间统一",
@@ -515,6 +525,7 @@ export function createChangelogModal({
 } = {}) {
   const modal = document.getElementById("changelogModal");
   const listEl = document.getElementById("changelogList");
+  const inlineListEl = document.getElementById("otherInlineChangelogList");
   const currentVerBadge = document.getElementById("changelogCurrentVer");
   const footerMetaEl = document.getElementById("changelogFooterMeta");
   const triggerBtn = document.getElementById("changelogBtn");
@@ -632,17 +643,9 @@ export function createChangelogModal({
     }
   }
 
-  function render() {
-    if (currentVerBadge) {
-      currentVerBadge.textContent = `v${currentVersion}`;
-    }
-    if (footerMetaEl) {
-      footerMetaEl.textContent = tr("changelog.versionCount", "共 {count} 个版本", {
-        count: mergedEntries.length,
-      });
-    }
-    if (!listEl) return;
-    listEl.innerHTML = "";
+  function renderEntriesInto(targetListEl, { compact = false } = {}) {
+    if (!targetListEl) return;
+    targetListEl.innerHTML = "";
 
     mergedEntries.forEach((entry, idx) => {
       const isLatest = idx === 0;
@@ -653,7 +656,7 @@ export function createChangelogModal({
       const isApplyingThis = applyingVersion === normalizeVersionText(entry.version);
 
       const card = document.createElement("article");
-      card.className = `changelog-entry${isLatest ? " is-latest" : ""}${isCurrent ? " is-current" : ""}`;
+      card.className = `changelog-entry${compact ? " is-inline-compact" : ""}${isLatest ? " is-latest" : ""}${isCurrent ? " is-current" : ""}`;
       card.setAttribute("data-version", entry.version);
 
       const head = document.createElement("div");
@@ -726,15 +729,29 @@ export function createChangelogModal({
 
       const ul = document.createElement("ul");
       ul.className = "changelog-entry-list";
-      (entry.items || []).forEach((text) => {
+      const itemsToRender = compact ? (entry.items || []).slice(0, 3) : (entry.items || []);
+      itemsToRender.forEach((text) => {
         const li = document.createElement("li");
         appendFormattedChangelogItem(li, text);
         ul.appendChild(li);
       });
       card.appendChild(ul);
 
-      listEl.appendChild(card);
+      targetListEl.appendChild(card);
     });
+  }
+
+  function render() {
+    if (currentVerBadge) {
+      currentVerBadge.textContent = `v${currentVersion}`;
+    }
+    if (footerMetaEl) {
+      footerMetaEl.textContent = tr("changelog.versionCount", "共 {count} 个版本", {
+        count: mergedEntries.length,
+      });
+    }
+    renderEntriesInto(listEl, { compact: false });
+    renderEntriesInto(inlineListEl, { compact: true });
   }
 
   function open() {
