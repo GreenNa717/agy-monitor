@@ -2142,3 +2142,37 @@ test('Other tab uninstall button opens confirmation modal and only calls /api/pl
   assert.ok(statusEl.textContent.includes('本机设置已全部修复并卸载'));
   assert.equal(toasts.at(-1)?.type, 'success');
 });
+
+test('minimal UI scopes panel backdrop-filter to wallpaper modes to prevent solid-canvas Chromium compositor seam lines', () => {
+  const css = fs.readFileSync(STYLES_CSS_PATH, 'utf8');
+
+  const baseSelectors = [
+    /html\.ui-minimal\s+\.subnav-tabs-group\s*\{([^}]*)\}/,
+    /html\.ui-minimal\s+#panelGeneral\s+\.dashboard-top-grid\s*\{([^}]*)\}/,
+    /html\.ui-minimal\s+#panelGeneral\s+\.sessions-section-wrap\s*\{([^}]*)\}/,
+    /html\.ui-minimal\s+#panelMastery\s+\.mastery-cli-section[\s\S]*?\{([^}]*)\}/,
+    /html\.ui-minimal\s+#panelTheme\s+\.theme-section\s*\{([^}]*)\}/,
+  ];
+  for (const re of baseSelectors) {
+    const m = re.exec(css);
+    assert.ok(m, `Missing base minimal UI selector ${re}`);
+    assert.doesNotMatch(
+      m[1],
+      /backdrop-filter\s*:/,
+      `Base solid-canvas rule ${re} must not apply unconditional backdrop-filter`,
+    );
+  }
+
+  assert.match(
+    css,
+    /html\.ui-minimal\s+body\.has-wallpaper\s+#panelGeneral\s+\.dashboard-top-grid[\s\S]*?backdrop-filter:\s*blur\(24px\)/,
+  );
+  assert.match(
+    css,
+    /html\.ui-minimal\s+body\.host-css-shared\s+#panelGeneral\s+\.sessions-section-wrap[\s\S]*?backdrop-filter:\s*blur\(24px\)/,
+  );
+  assert.match(
+    css,
+    /html\.ui-minimal\s+body\.has-wallpaper\s+\.subnav-tabs-group[\s\S]*?backdrop-filter:\s*blur\(20px\)/,
+  );
+});

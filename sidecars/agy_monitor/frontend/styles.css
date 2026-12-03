@@ -12236,7 +12236,7 @@ html.ui-minimal.is-light-canvas body.host-css-shared {
   --m-footer-tint: rgba(255, 255, 255, 0.2);
 }
 
-/* 壁纸模式下，外层卡片统一柔和毛玻璃，内嵌子卡改为轻透亮面（绝不二次叠黑块） */
+/* 壁纸模式下，外层卡片统一柔和毛玻璃，内嵌子卡改为轻透亮面（绝不二次叠黑块）；无壁纸纯色底关闭 backdrop-filter 以避免 Chromium GPU 合成器条纹/抽搐伪影 */
 html.ui-minimal body.has-wallpaper .runtime-telemetry-row,
 html.ui-minimal body.host-css-shared .runtime-telemetry-row,
 html.ui-minimal body.has-wallpaper .acc-toolbar-card,
@@ -12255,6 +12255,35 @@ html.ui-minimal body.has-wallpaper .other-about-card,
 html.ui-minimal body.host-css-shared .other-about-card {
   backdrop-filter: blur(20px) saturate(128%);
   -webkit-backdrop-filter: blur(20px) saturate(128%);
+}
+
+html.ui-minimal body.has-wallpaper .subnav-tabs-group,
+html.ui-minimal body.host-css-shared .subnav-tabs-group {
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+html.ui-minimal body.has-wallpaper #panelGeneral .dashboard-top-grid,
+html.ui-minimal body.host-css-shared #panelGeneral .dashboard-top-grid,
+html.ui-minimal body.has-wallpaper #panelGeneral .sessions-section-wrap,
+html.ui-minimal body.host-css-shared #panelGeneral .sessions-section-wrap {
+  isolation: isolate;
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+
+html.ui-minimal body.has-wallpaper #panelMastery .mastery-cli-section,
+html.ui-minimal body.host-css-shared #panelMastery .mastery-cli-section,
+html.ui-minimal body.has-wallpaper #panelMastery .mastery-summary-model-row,
+html.ui-minimal body.host-css-shared #panelMastery .mastery-summary-model-row,
+html.ui-minimal body.has-wallpaper #panelMastery .mastery-overview-bar,
+html.ui-minimal body.host-css-shared #panelMastery .mastery-overview-bar,
+html.ui-minimal body.has-wallpaper #panelMastery .mastery-graph-section,
+html.ui-minimal body.host-css-shared #panelMastery .mastery-graph-section,
+html.ui-minimal body.has-wallpaper #panelTheme .theme-section,
+html.ui-minimal body.host-css-shared #panelTheme .theme-section {
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
 }
 
 html.ui-minimal body.has-wallpaper #panelTheme .backdrop-companion-card,
@@ -12317,8 +12346,6 @@ html.ui-minimal .subnav-tabs-group {
   background: var(--m-glass);
   border: 1px solid var(--m-edge);
   box-shadow: var(--m-shadow-card);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
 }
 
 html.ui-minimal .subnav-glider {
@@ -12499,8 +12526,6 @@ html.ui-minimal #panelGeneral .dashboard-top-grid {
   border: 1px solid var(--m-edge-hero);
   background: var(--m-hero);
   box-shadow: var(--m-shadow-hero);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
   overflow: hidden;
   min-height: 0;
 }
@@ -13064,8 +13089,6 @@ html.ui-minimal #panelGeneral .sessions-section-wrap {
   border: 1px solid var(--m-edge);
   background: var(--m-mid);
   box-shadow: var(--m-shadow-card);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
   padding: 14px 20px 12px;
   overflow: hidden;
 }
@@ -13397,8 +13420,6 @@ html.ui-minimal #panelMastery .mastery-graph-section {
   border: 1px solid var(--m-edge);
   background: var(--m-glass);
   box-shadow: var(--m-shadow-card);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
   min-width: 0;
   overflow: hidden;
 }
@@ -13779,8 +13800,6 @@ html.ui-minimal #panelTheme .theme-section {
   border: 1px solid var(--m-edge);
   background: var(--m-glass);
   box-shadow: var(--m-shadow-card);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
   padding: 13px 15px;
   display: flex;
   flex-direction: column;
