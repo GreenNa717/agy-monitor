@@ -257,6 +257,11 @@ export function evaluateMasteryHook(payload, { pluginDataDir, nowMs = Date.now()
   const effectiveFreqMs = contextOptOn ? Math.max(freqMs, 120_000) : freqMs;
   const invocationNum = Number(payload?.invocationNum || 0);
   const inputHash = hashText(lastUserInput);
+  // Skip Subagent / system invocations that have no explicit user prompt (`lastUserInput === ""`)
+  // so background subagents never burn output tokens printing user-facing [AGY_PROGRESS] banners.
+  if (!inputHash) {
+    return {};
+  }
   const prev = existingPrev || {};
 
   // Deduplicate identical invocationNum for the same user turn (prevents double-injection bloat)

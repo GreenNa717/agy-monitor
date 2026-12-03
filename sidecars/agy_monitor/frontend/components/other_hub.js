@@ -365,36 +365,6 @@ export function createOtherHub({
     const abPolicy = buildAntiBanPolicyLocal(state.antiBanLevel);
     const antiBanEnabled = abPolicy.enabled;
     const quotaLockedByAntiBan = abPolicy.blockActiveQuotaRpc;
-
-    if (confirmCloseEls.length > 0) {
-    const onCancelConfirm = () => closeAntiBanConfirmModal();
-    confirmCloseEls.forEach((el) => {
-      el.addEventListener("click", onCancelConfirm);
-      cleanups.push(() => el.removeEventListener("click", onCancelConfirm));
-    });
-  }
-  if (confirmOkBtn) {
-    const onConfirmProceed = () => {
-      const target = pendingDowngradeLevel;
-      if (!target) {
-        closeAntiBanConfirmModal();
-        return;
-      }
-      void applyAntiBanLevel(target, { confirmed: true });
-    };
-    confirmOkBtn.addEventListener("click", onConfirmProceed);
-    cleanups.push(() => confirmOkBtn.removeEventListener("click", onConfirmProceed));
-  }
-  if (confirmModalEl && typeof document !== "undefined") {
-    const onConfirmKeyDown = (e) => {
-      if (e.key === "Escape" && !confirmModalEl.hidden) {
-        e.preventDefault();
-        closeAntiBanConfirmModal();
-      }
-    };
-    document.addEventListener("keydown", onConfirmKeyDown);
-    cleanups.push(() => document.removeEventListener("keydown", onConfirmKeyDown));
-  }
     if (antiBanToggleInput) {
       antiBanToggleInput.checked = antiBanEnabled;
       antiBanToggleInput.disabled = busyAntiBan;
@@ -1312,7 +1282,7 @@ export function createOtherHub({
       }
       const text = overrideObj?.jsOverride || "";
       if (!text) return;
-      await copyText(text);
+      await copyTextSafe(text);
       onToast?.("已复制 Mihomo 专属分流覆写脚本（仅分流 Antigravity 与 Gemini，不动前台）", "success");
     } catch (err) {
       onToast?.(err?.message || "复制失败", "error");
@@ -1469,6 +1439,36 @@ export function createOtherHub({
     const onCopyClick = () => void handleCopySlashCommand();
     slCopyBtn.addEventListener("click", onCopyClick);
     cleanups.push(() => slCopyBtn.removeEventListener("click", onCopyClick));
+  }
+  if (confirmCloseEls.length > 0) {
+    const onCancelConfirm = () => closeAntiBanConfirmModal();
+    confirmCloseEls.forEach((el) => {
+      el.addEventListener("click", onCancelConfirm);
+      cleanups.push(() => el.removeEventListener("click", onCancelConfirm));
+    });
+  }
+  if (confirmOkBtn) {
+    const onConfirmProceed = () => {
+      const target = pendingDowngradeLevel;
+      if (!target) {
+        closeAntiBanConfirmModal();
+        return;
+      }
+      void applyAntiBanLevel(target, { confirmed: true });
+    };
+    confirmOkBtn.addEventListener("click", onConfirmProceed);
+    cleanups.push(() => confirmOkBtn.removeEventListener("click", onConfirmProceed));
+  }
+  if (confirmModalEl && typeof document !== "undefined") {
+    const docRef = document;
+    const onConfirmKeyDown = (e) => {
+      if (e.key === "Escape" && !confirmModalEl.hidden) {
+        e.preventDefault();
+        closeAntiBanConfirmModal();
+      }
+    };
+    docRef.addEventListener("keydown", onConfirmKeyDown);
+    cleanups.push(() => docRef.removeEventListener("keydown", onConfirmKeyDown));
   }
   if (uninstallBtn) {
     const onUninstallClick = () => openUninstallConfirmModal();

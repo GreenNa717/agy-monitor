@@ -24,9 +24,11 @@ import {
   DEFAULT_BOOST_CONFIG,
   OPTIONAL_BOOST_KEYS,
   RECOMMENDED_BOOST_KEYS,
+  autoRecordLedgerEvent,
   buildBoostRulesBlock,
   classifyMediaFileExt,
   compactTextOutput,
+  deriveLedgerScopeKey,
   extractCodeOutline,
   inspectAuditTelemetry,
   inspectRasterImageHeader,
@@ -39,6 +41,7 @@ import {
   runOptimizeMedia,
   runReadDelta,
   resetReadDeltaCache,
+  shouldUsePowerShellOnWin,
   summarizeCheckOutput,
   distillGitDiffOutput,
   distillSearchHitLines,
@@ -2126,4 +2129,543 @@ test('contextOpt: smart check filter, delta file reader, empirical anti-hallucin
   assert.match(distHits.matches[0], /命中骨架 · 共 41 处 \/ 2 文件/);
   assert.ok(distHits.matches.some((m) => m.includes('src/beta.js:12:')), 'second file hits must survive fair per-file quota');
   assert.equal(fs.existsSync(distHits.rawLogPath), true);
+});
+
+test('boost tool hardening: git shorthands without pattern, flat apply_edits target/replacement, compiler warnings on PASS, and prompt timeout settlement', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-boost-hardening-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  // 1. runBatchSearch git shorthands (git_status / git_log / git_diff / empty git) must not fail with "pattern 不能为空"
+  const gitRes = await runBatchSearch({
+    cwd: ROOT,
+    queries: [
+      { type: 'git_status' },
+      { type: 'git_log', limit: 2 },
+      { type: 'git_diff' },
+      { type: 'git', pattern: '' },
+    ],
+  });
+  assert.equal(gitRes.ok, true);
+  assert.equal(gitRes.queryCount, 4);
+  assert.match(gitRes.text, /\[#1 git_status "status --short"\] OK/);
+  assert.match(gitRes.text, /\[#2 git_log "log --oneline -n 2"\] OK/);
+  assert.match(gitRes.text, /\[#3 git_diff "diff --stat"\] OK/);
+  assert.match(gitRes.text, /\[#4 git "status --short"\] OK/);
+  assert.doesNotMatch(gitRes.text, /ERR:|pattern 不能为空/);
+
+  // 2. runApplyEdits accepts flat { path, target, replacement } shorthand cleanly
+  const sampleFile = path.join(dir, 'demo.js');
+  fs.writeFileSync(sampleFile, 'const mode = "old";\nconst count = 1;\n', 'utf8');
+  const editRes = await runApplyEdits({
+    cwd: dir,
+    edits: [
+      {
+        path: 'demo.js',
+        target: 'const mode = "old";',
+        replacement: 'const mode = "new";',
+      },
+    ],
+  });
+  assert.equal(editRes.ok, true, `flat apply_edits failed: ${editRes.error}`);
+  assert.equal(fs.readFileSync(sampleFile, 'utf8'), 'const mode = "new";\nconst count = 1;\n');
+
+  // 3. summarizeCheckOutput preserves compiler warnings on PASS and explicitly reports 0 告警 when clean
+  const cargoPassWithWarn = [
+    '   Compiling demo v0.1.0',
+    'warning: unused variable: `x`',
+    ' --> src/lib.rs:12:9',
+    'warning: `demo` (lib) generated 1 warning',
+    ...Array.from({ length: 30 }, (_, i) => `test case_${i + 1} ... ok`),
+    'test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+  ].join('\n');
+  const warnSum = await summarizeCheckOutput(cargoPassWithWarn, {
+    ok: true,
+    exitCode: 0,
+    durationMs: 2100,
+    label: 'cargo',
+    command: 'cargo test',
+    cacheDir: path.join(dir, 'cache'),
+  });
+  assert.equal(warnSum.warningCount, 2);
+  assert.match(warnSum.text, /2 告警/);
+  assert.match(warnSum.text, /unused variable/);
+
+  const cleanPass = [
+    ...Array.from({ length: 30 }, (_, i) => `test case_${i + 1} ... ok`),
+    'test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+  ].join('\n');
+  const cleanSum = await summarizeCheckOutput(cleanPass, {
+    ok: true,
+    exitCode: 0,
+    durationMs: 1200,
+    label: 'cargo',
+    command: 'cargo test',
+    cacheDir: path.join(dir, 'cache'),
+  });
+  assert.equal(cleanSum.warningCount, 0);
+  assert.match(cleanSum.text, /0 告警/);
+
+  // 4. runChecks terminates hung command + child tree promptly on timeout instead of deadlocking stdio pipes
+  const t0 = Date.now();
+  const timeoutRes = await runChecks({
+    cwd: dir,
+    timeoutSec: 1,
+    smartFilter: true,
+    commands: ['node -e "setTimeout(() => {}, 30000)"'],
+  });
+  const elapsed = Date.now() - t0;
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.outcomes[0].exitCode, 124);
+  assert.ok(elapsed < 6000, `expected prompt timeout settlement (<6s), took ${elapsed}ms`);
+});
+
+test('audit fixes: same-file chained flat edits, apply_edits smartFilter verify, delta snapshot seeding, scoped ledger overwrite, single-file search prefix, and Subagent/fast-path hook guards', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-audit-fixes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  // 1. P0-1 & P1-2: Multiple flat edits targeting the SAME file chain in memory without overwriting & seed delta cache
+  resetReadDeltaCache();
+  const multiFile = path.join(dir, 'multi.js');
+  const origLines = [
+    'export const alpha = 1;',
+    ...Array.from({ length: 40 }, (_, i) => `export const pad_${i + 1} = ${i + 1};`),
+    'export const omega = 99;',
+  ];
+  fs.writeFileSync(multiFile, `${origLines.join('\n')}\n`, 'utf8');
+
+  const chainedRes = await runApplyEdits({
+    cwd: dir,
+    smartFilter: true,
+    compact: true,
+    cacheDir: path.join(dir, 'cache'),
+    verify: 'node -e "for(let i=0;i<30;i++) console.log(\'✔ check #\'+i); console.log(\'ℹ tests 30\\nℹ pass 30\\nℹ fail 0\')"',
+    edits: [
+      { path: 'multi.js', target: 'export const alpha = 1;', replacement: 'export const alpha = 2;' },
+      { path: 'multi.js', target: 'export const omega = 99;', replacement: 'export const omega = 100;' },
+    ],
+  });
+  assert.equal(chainedRes.ok, true);
+  assert.equal(chainedRes.filesModified, 1, 'same-file chained edits should write the file once');
+  const afterDisk = fs.readFileSync(multiFile, 'utf8');
+  assert.match(afterDisk, /export const alpha = 2;/, 'first flat edit must not be overwritten');
+  assert.match(afterDisk, /export const omega = 100;/, 'second flat edit must be applied');
+  // P1-1: verify output was smart-filtered
+  assert.match(chainedRes.text, /30 pass \/ 0 fail/);
+  assert.equal(chainedRes.text.includes('check #15'), false);
+  assert.equal(chainedRes.verifyOutcome?.ok, true);
+
+  // P1-2: Immediate boost_read_delta hits delta mode instead of cold full dump
+  const deltaAfterEdit = await runReadDelta({ cwd: dir, path: 'multi.js', startLine: 1, endLine: 45 });
+  assert.equal(deltaAfterEdit.ok, true);
+  assert.equal(deltaAfterEdit.mode, 'delta');
+  assert.match(deltaAfterEdit.text, /alpha = 2/);
+
+  // 2. P2-1: Single-file boost_batch_search includes filename prefix instead of bare ":1:"
+  const singleSearch = await runBatchSearch({
+    cwd: dir,
+    smartDistill: true,
+    queries: [{ type: 'text', path: 'multi.js', pattern: 'alpha' }],
+  });
+  assert.equal(singleSearch.ok, true);
+  assert.match(singleSearch.text, /multi\.js:1:/);
+
+  // 3. P0-5: Context ledger isolates scopes by cwd & overwrites stale FAIL with PASS for the same command
+  const pluginDataDir = path.join(dir, 'plugin_data');
+  const repoA = path.join(dir, 'repo-a');
+  const repoB = path.join(dir, 'repo-b');
+  const scopeA = deriveLedgerScopeKey({ cwd: repoA });
+  const scopeB = deriveLedgerScopeKey({ cwd: repoB });
+  assert.notEqual(scopeA, scopeB);
+  assert.notEqual(scopeA, 'default');
+
+  await autoRecordLedgerEvent({
+    pluginDataDir,
+    cwd: repoA,
+    changed: [path.join(repoA, 'src', 'a.js'), 'src/a.js'],
+    verified: ['npm test -> FAIL(exit 1)'],
+  });
+  await autoRecordLedgerEvent({
+    pluginDataDir,
+    cwd: repoA,
+    verified: ['npm test -> PASS'],
+  });
+  await autoRecordLedgerEvent({
+    pluginDataDir,
+    cwd: repoB,
+    changed: ['Cargo.toml'],
+    verified: ['cargo test -> PASS'],
+  });
+
+  const snapA = await runContextLedger({ action: 'snapshot', cwd: repoA }, { pluginDataDir });
+  assert.equal(snapA.scope, scopeA);
+  assert.deepEqual(snapA.state.changed, ['src/a.js']);
+  assert.deepEqual(snapA.state.verified, ['npm test -> PASS']);
+  assert.equal(snapA.text.includes('cargo test'), false, 'Repo B entries must never leak into Repo A scope');
+
+  // 4. P1-3: mastery_summary_hook skips empty lastUserInput (Subagents) completely
+  fs.mkdirSync(pluginDataDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(pluginDataDir, 'mastery_config.json'),
+    JSON.stringify({ enabled: true, source: 'self', frequency: '1m' }),
+    'utf8',
+  );
+  const subagentOut = evaluateMasteryHook(
+    { conversationId: 'subagent-conv-1', invocationNum: 1, lastUserInput: '' },
+    { pluginDataDir, nowMs: 1_000_000 },
+  );
+  assert.deepEqual(subagentOut, {});
+
+  // 5. P1-4: session_handoff_hook fast-path exits cleanly with zero disk I/O when no UUID is present
+  const noUuidOut = evaluateSessionHandoffHook(
+    { conversationId: 'conv-fast', lastUserInput: '帮我修一下样式' },
+    { pluginDataDir: path.join(dir, 'nonexistent_dir'), appDataDir: path.join(dir, 'nonexistent_app') },
+  );
+  assert.deepEqual(noUuidOut, {});
+});
+
+test('red-team high-ROI fixes: Eager 3 core tools, strict MCP cwd guard, 8.6KB session inline cap, Win cmd fast-path, edit uniqueness/drift & search aliases', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-redteam-fixes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // 1. mcp_config.json configures eager ONLY on the 3 core tools under tools.<name>.eager
+  const mcpCfgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'mcp_config.json');
+  const mcpCfg = JSON.parse(fs.readFileSync(mcpCfgPath, 'utf8'));
+  const boostSrv = mcpCfg?.mcpServers?.boost_mcp;
+  assert.equal(boostSrv?.eager, undefined, 'server-level eager key is ignored by AGY and must not be used');
+  assert.deepEqual(boostSrv?.tools, {
+    boost_batch_search: { eager: true },
+    boost_apply_edits: { eager: true },
+    boost_run_checks: { eager: true },
+  });
+
+  // 2. Global MCP strict cwd guard blocks missing/relative cwd while allowing absolute paths
+  const workDir = path.join(dir, 'repo');
+  fs.mkdirSync(workDir, { recursive: true });
+  const targetJs = path.join(workDir, 'sample.mjs');
+  fs.writeFileSync(targetJs, 'export const alpha = 1;\nexport const beta = 2;\n', 'utf8');
+
+  const { paths } = makeTempPaths(t);
+  const dispatch = createBoostMcpDispatcher({
+    corePaths: paths,
+    getBoostConfig: () => ({ batchOps: true, contextOpt: true, sessionHandoff: true }),
+  });
+
+  const searchNoCwd = await dispatch({
+    jsonrpc: '2.0',
+    id: 101,
+    method: 'tools/call',
+    params: { name: 'boost_batch_search', arguments: { queries: [{ type: 'text', pattern: 'alpha' }] } },
+  });
+  assert.equal(searchNoCwd.result.isError, true);
+  assert.match(searchNoCwd.result.content[0].text, /缺少 cwd/);
+
+  const searchRelCwd = await dispatch({
+    jsonrpc: '2.0',
+    id: 102,
+    method: 'tools/call',
+    params: { name: 'boost_batch_search', arguments: { cwd: '.', queries: [{ type: 'text', pattern: 'alpha' }] } },
+  });
+  assert.equal(searchRelCwd.result.isError, true);
+  assert.match(searchRelCwd.result.content[0].text, /绝对路径/);
+
+  const searchAbsPathOk = await dispatch({
+    jsonrpc: '2.0',
+    id: 103,
+    method: 'tools/call',
+    params: { name: 'boost_batch_search', arguments: { queries: [{ type: 'text', pattern: 'alpha', path: targetJs }] } },
+  });
+  assert.equal(searchAbsPathOk.result.isError, undefined);
+  assert.match(searchAbsPathOk.result.content[0].text, /sample\.mjs:1:/);
+
+  const editNoCwdRel = await dispatch({
+    jsonrpc: '2.0',
+    id: 104,
+    method: 'tools/call',
+    params: {
+      name: 'boost_apply_edits',
+      arguments: { edits: [{ path: 'sample.mjs', target: 'alpha = 1', replacement: 'alpha = 9' }] },
+    },
+  });
+  assert.equal(editNoCwdRel.result.isError, true);
+  assert.match(editNoCwdRel.result.content[0].text, /缺少 cwd/);
+
+  const editAbsWithVerifyNoCwd = await dispatch({
+    jsonrpc: '2.0',
+    id: 105,
+    method: 'tools/call',
+    params: {
+      name: 'boost_apply_edits',
+      arguments: {
+        edits: [{ path: targetJs, target: 'alpha = 1', replacement: 'alpha = 9' }],
+        verify: 'node -v',
+      },
+    },
+  });
+  assert.equal(editAbsWithVerifyNoCwd.result.isError, true);
+  assert.match(editAbsWithVerifyNoCwd.result.content[0].text, /verify/);
+
+  const editAbsNoVerifyOk = await dispatch({
+    jsonrpc: '2.0',
+    id: 106,
+    method: 'tools/call',
+    params: {
+      name: 'boost_apply_edits',
+      arguments: { edits: [{ path: targetJs, target: 'alpha = 1', replacement: 'alpha = 2' }] },
+    },
+  });
+  assert.equal(editAbsNoVerifyOk.result.isError, undefined);
+  assert.match(fs.readFileSync(targetJs, 'utf8'), /alpha = 2/);
+
+  const checksNoCwd = await dispatch({
+    jsonrpc: '2.0',
+    id: 107,
+    method: 'tools/call',
+    params: { name: 'boost_run_checks', arguments: { commands: ['node -v'] } },
+  });
+  assert.equal(checksNoCwd.result.isError, true);
+  assert.match(checksNoCwd.result.content[0].text, /缺少 cwd/);
+
+  const deltaNoCwdRel = await dispatch({
+    jsonrpc: '2.0',
+    id: 108,
+    method: 'tools/call',
+    params: { name: 'boost_read_delta', arguments: { path: 'sample.mjs' } },
+  });
+  assert.equal(deltaNoCwdRel.result.isError, true);
+  assert.match(deltaNoCwdRel.result.content[0].text, /缺少 cwd/);
+
+  const deltaAbsOk = await dispatch({
+    jsonrpc: '2.0',
+    id: 109,
+    method: 'tools/call',
+    params: { name: 'boost_read_delta', arguments: { path: targetJs } },
+  });
+  assert.equal(deltaAbsOk.result.isError, undefined);
+
+  // 3. boost_read_session stays strictly <= 8600 UTF-8 bytes by default (prevents ~10KB disk spill)
+  const bigConvId = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const bigLogsDir = path.join(paths.appDataDir, 'brain', bigConvId, '.system_generated', 'logs');
+  fs.mkdirSync(bigLogsDir, { recursive: true });
+  const bigLines = [];
+  for (let i = 1; i <= 40; i += 1) {
+    bigLines.push(
+      JSON.stringify({
+        step_index: i * 2 - 1,
+        type: 'USER_INPUT',
+        created_at: `2026-12-03T01:${String(i).padStart(2, '0')}:00Z`,
+        content: `<USER_REQUEST>\n第 ${i} 轮中文重构需求说明：${'排查缓存击穿与上下文超长落盘问题，确保不丢失关键修改记录。'.repeat(6)}\n</USER_REQUEST>`,
+      }),
+    );
+    bigLines.push(
+      JSON.stringify({
+        step_index: i * 2,
+        type: 'PLANNER_RESPONSE',
+        content: `第 ${i} 轮处理结论：${'已核验全部核心模块与回归单测结果并通过全量验证。'.repeat(8)}`,
+      }),
+    );
+  }
+  fs.writeFileSync(path.join(bigLogsDir, 'transcript.jsonl'), `${bigLines.join('\n')}\n`, 'utf8');
+
+  const defaultDigest = await buildSessionDigest({
+    appDataDir: paths.appDataDir,
+    target: bigConvId,
+    mode: 'compact',
+  });
+  assert.equal(defaultDigest.ok, true);
+  assert.equal(defaultDigest.truncated, true);
+  assert.ok(
+    Buffer.byteLength(defaultDigest.text, 'utf8') <= 8600,
+    `default digest UTF-8 bytes (${Buffer.byteLength(defaultDigest.text, 'utf8')}) must stay <= 8600`,
+  );
+  assert.equal(defaultDigest.text.includes('\uFFFD'), false, 'UTF-8 truncation must never split multibyte chars');
+
+  const expandedDigest = await buildSessionDigest({
+    appDataDir: paths.appDataDir,
+    target: bigConvId,
+    mode: 'compact',
+    maxChars: 14000,
+  });
+  assert.ok(
+    Buffer.byteLength(expandedDigest.text, 'utf8') > 8600,
+    'explicit maxChars override should still allow larger digests when requested',
+  );
+
+  // 4. Windows shell fast-path detector (cmd.exe vs powershell.exe fallback) + real check execution
+  assert.equal(shouldUsePowerShellOnWin('npm test'), false);
+  assert.equal(shouldUsePowerShellOnWin('node --test tests/boost.test.mjs'), false);
+  assert.equal(shouldUsePowerShellOnWin('git status && git diff --stat'), false);
+  assert.equal(shouldUsePowerShellOnWin('node -e "console.log(\'a;b\')"'), false);
+  assert.equal(shouldUsePowerShellOnWin("$env:NODE_ENV='test'; npm test"), true);
+  assert.equal(shouldUsePowerShellOnWin('Get-ChildItem -Recurse'), true);
+  assert.equal(shouldUsePowerShellOnWin('cd sub; npm test'), true);
+  assert.equal(shouldUsePowerShellOnWin('Write-Output $(1+1)'), true);
+
+  const quickCheck = await runChecks({
+    cwd: workDir,
+    compact: false,
+    commands: ['node -e "console.log(\'WIN_CMD_FAST_OK\')"'],
+  });
+  assert.equal(quickCheck.ok, true);
+  assert.match(quickCheck.text, /WIN_CMD_FAST_OK/);
+
+  // 5. apply_edits uniqueness guard + line-window drift auto-correction + batch_search glob/gitArgs aliases
+  const editFile = path.join(workDir, 'multi.js');
+  const origMulti = [
+    'const header = "top";',
+    'const dup = 1;',
+    'const mid = "middle";',
+    'const dup = 1;',
+    'const footerTarget = "tail_old";',
+  ].join('\n');
+  fs.writeFileSync(editFile, origMulti, 'utf8');
+
+  // Ambiguous duplicate match without replaceAll must fail atomically (never silently edit first occurrence)
+  const ambigRes = await runApplyEdits({
+    cwd: workDir,
+    edits: [{ path: 'multi.js', target: 'const dup = 1;', replacement: 'const dup = 2;' }],
+  });
+  assert.equal(ambigRes.ok, false);
+  assert.equal(ambigRes.filesModified, 0);
+  assert.match(ambigRes.text, /多处匹配/);
+  assert.equal(fs.readFileSync(editFile, 'utf8'), origMulti);
+
+  // Multi-hunk line drift: hunk #1 inserts 5 lines pushing hunk #2 past endLine=5, but hunk #2 is unique -> auto-corrects
+  const driftRes = await runApplyEdits({
+    cwd: workDir,
+    edits: [
+      {
+        path: 'multi.js',
+        hunks: [
+          {
+            startLine: 1,
+            endLine: 1,
+            target: 'const header = "top";',
+            replacement: 'const header = "top";\n// pad1\n// pad2\n// pad3\n// pad4\n// pad5',
+          },
+          {
+            startLine: 4,
+            endLine: 5,
+            target: 'const footerTarget = "tail_old";',
+            replacement: 'const footerTarget = "tail_new";',
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(driftRes.ok, true);
+  assert.equal(driftRes.filesModified, 1);
+  assert.match(driftRes.text, /drift-corrected/);
+  assert.match(fs.readFileSync(editFile, 'utf8'), /tail_new/);
+
+  // Line-window miss with non-unique global target must still reject safely
+  const ambigDriftRes = await runApplyEdits({
+    cwd: workDir,
+    edits: [
+      {
+        path: 'multi.js',
+        hunks: [{ startLine: 1, endLine: 2, target: 'const dup = 1;', replacement: 'const dup = 9;' }],
+      },
+    ],
+  });
+  assert.equal(ambigDriftRes.ok, false);
+  assert.match(ambigDriftRes.text, /无法自动纠偏/);
+
+  // batch_search aliases: { type: 'glob', glob: '*.mjs' } (without pattern)
+  const aliasSearch = await runBatchSearch({
+    cwd: workDir,
+    queries: [{ type: 'glob', glob: '*.mjs' }],
+  });
+  assert.equal(aliasSearch.ok, true);
+  assert.match(aliasSearch.text, /sample\.mjs/);
+});
+
+test('searchLocalSessions extracts commands/code/qa with empty-query browse mode & sidecar HTTP routes work', async (t) => {
+  const { paths } = makeTempPaths(t);
+  const convId = 'cccccccc-3333-4333-8333-333333333333';
+  const logsDir = path.join(paths.appDataDir, 'brain', convId, '.system_generated', 'logs');
+  fs.mkdirSync(logsDir, { recursive: true });
+
+  const steps = [
+    JSON.stringify({
+      step_index: 1,
+      type: 'USER_INPUT',
+      created_at: '2026-12-03T06:00:00Z',
+      content: '<USER_REQUEST>\n帮我跑全量测试并给热力图组件加一个日期工具\n</USER_REQUEST>',
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-03T06:00:10Z',
+      content: '好的，先运行检查并写入代码：\n```js\nexport function formatHeatmapDate(ts) { return new Date(ts).toISOString().slice(0, 10); }\n```',
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: 'npm run sync -- --dry-run' } },
+        {
+          name: 'mcp_agy-monitor_boost_mcp_boost_run_checks',
+          args: { commands: ['node --test tests/formula_5h.test.mjs'] },
+        },
+        {
+          name: 'write_file',
+          args: {
+            Path: 'd:/demo/heatmap_helper.mjs',
+            Content: 'export const HEATMAP_WEEKS = 53;\n',
+          },
+        },
+      ],
+    }),
+  ];
+  fs.writeFileSync(path.join(logsDir, 'transcript.jsonl'), `${steps.join('\n')}\n`, 'utf8');
+
+  // 1. Commands scope search & empty-query browse mode
+  const cmdHits = await searchLocalSessions({
+    appDataDir: paths.appDataDir,
+    query: 'formula_5h',
+    scope: 'commands',
+  });
+  assert.equal(cmdHits.ok, true);
+  assert.equal(cmdHits.totalHits, 1);
+  assert.equal(cmdHits.hits[0].kind, 'command');
+  assert.equal(cmdHits.hits[0].copyText, 'node --test tests/formula_5h.test.mjs');
+
+  const cmdBrowse = await searchLocalSessions({
+    appDataDir: paths.appDataDir,
+    query: '',
+    scope: 'commands',
+  });
+  assert.equal(cmdBrowse.ok, true);
+  assert.equal(cmdBrowse.totalHits, 2);
+
+  // 2. Code scope search (fenced markdown + write_file) & empty-query browse mode
+  const codeHit = await searchLocalSessions({
+    appDataDir: paths.appDataDir,
+    query: 'HEATMAP_WEEKS',
+    scope: 'code',
+  });
+  assert.equal(codeHit.ok, true);
+  assert.equal(codeHit.totalHits, 1);
+  assert.equal(codeHit.hits[0].kind, 'code');
+  assert.equal(codeHit.hits[0].meta, 'heatmap_helper.mjs');
+
+  const codeBrowse = await searchLocalSessions({
+    appDataDir: paths.appDataDir,
+    query: '',
+    scope: 'code',
+  });
+  assert.equal(codeBrowse.ok, true);
+  assert.equal(codeBrowse.totalHits, 2);
+
+  // 3. Sidecar HTTP routes GET /api/telemetry/heatmap and GET /api/sessions/search
+  const store = createStorage(paths);
+  const routes = createMonitorHandlers({ paths, storage: store });
+
+  const hmRoute = await routes.get('GET /api/telemetry/heatmap')({ weeks: '53' });
+  assert.equal(hmRoute.ok, true);
+  assert.equal(hmRoute.days.length, 53 * 7);
+
+  const searchRoute = await routes.get('GET /api/sessions/search')({
+    q: 'npm run sync',
+    scope: 'commands',
+  });
+  assert.equal(searchRoute.ok, true);
+  assert.equal(searchRoute.totalHits, 1);
+  assert.match(searchRoute.hits[0].copyText, /npm run sync/);
 });

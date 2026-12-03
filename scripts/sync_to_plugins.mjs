@@ -14,11 +14,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  BOOST_RULES_START,
+  mergeBoostRulesIntoContent,
+  readBoostConfigSync,
+} from '../sidecars/agy_monitor/backend/boost_tools.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_SOURCE_ROOT = path.resolve(__dirname, '..');
 const DEFAULT_TARGET_DIR = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-monitor');
+const DEFAULT_USER_PREFS_FILE = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-monitor', 'user_prefs.json');
 
 const ROOT_FILES = ['plugin.json', 'package.json', 'hooks.json', 'mcp_config.json', 'README.md'];
 const MIRROR_DIRS = ['assets', 'sidecars', 'hooks', 'skills'];
@@ -119,7 +125,7 @@ export function syncPluginToConfig({
         const srcDoc = JSON.parse(fs.readFileSync(fromPath, 'utf8'));
         const prevDoc = JSON.parse(fs.readFileSync(toPath, 'utf8'));
         let preserved = false;
-        for (const hk of ['agy-danger-guard', 'agy-session-handoff']) {
+        for (const hk of ['agy-danger-guard', 'agy-session-handoff', 'agy-mastery-self-summary']) {
           if (srcDoc?.[hk] && typeof prevDoc?.[hk]?.enabled === 'boolean') {
             srcDoc[hk].enabled = prevDoc[hk].enabled;
             preserved = true;
@@ -165,6 +171,27 @@ export function syncPluginToConfig({
       rulesStatus = destExists ? 'reset' : 'initialized';
     } else {
       rulesStatus = 'preserved_existing';
+      // Refresh ONLY the managed Boost rules block when present, strictly preserving all user custom rules
+      try {
+        const existingRules = fs.readFileSync(destAgents, 'utf8');
+        const isDefaultTarget =
+          process.platform === 'win32'
+            ? dest.toLowerCase() === path.resolve(DEFAULT_TARGET_DIR).toLowerCase()
+            : dest === path.resolve(DEFAULT_TARGET_DIR);
+        const hasBoostBlock = existingRules.includes(BOOST_RULES_START);
+        if (hasBoostBlock || (isDefaultTarget && fs.existsSync(DEFAULT_USER_PREFS_FILE))) {
+          const prefsPath = isDefaultTarget ? DEFAULT_USER_PREFS_FILE : '';
+          const activeBoost = prefsPath && fs.existsSync(prefsPath) ? readBoostConfigSync(prefsPath) : null;
+          if (activeBoost) {
+            const merged = mergeBoostRulesIntoContent(existingRules, activeBoost);
+            if (merged.replace(/\r\n?/g, '\n') !== existingRules.replace(/\r\n?/g, '\n')) {
+              fs.writeFileSync(destAgents, merged, 'utf8');
+            }
+          }
+        }
+      } catch {
+        // Non-fatal managed rules refresh error
+      }
     }
   }
 

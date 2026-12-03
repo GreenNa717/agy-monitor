@@ -12,6 +12,7 @@ import {
   classifyUpstreamModelStatus,
   queryRequestLogs,
   queryTelemetrySnapshot,
+  queryUsageHeatmap,
 } from '../sidecars/agy_monitor/backend/telemetry.mjs';
 
 async function setupTelemetryFixture(t, recordsByConv) {
@@ -410,4 +411,89 @@ test('queryRequestLogs returns per-request metrics, extracts error status/model,
   });
   assert.equal(modelFiltered.totalCount, 1);
   assert.equal(modelFiltered.items[0].convId, 'conv-req-b');
+});
+
+test('queryUsageHeatmap returns 53-week daily grid, streak stats, topModels, and model filtering', async (t) => {
+  const now = Date.now();
+  const todayNoon = new Date(now);
+  todayNoon.setHours(12, 0, 0, 0);
+  const dayIso = (deltaDays) => new Date(todayNoon.getTime() + deltaDays * 86400_000).toISOString();
+
+  const { paths } = await setupTelemetryFixture(t, {
+    'conv-hm-1': [
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: dayIso(-10),
+        model: 'gemini-4-neon',
+        input_tokens: 1000,
+        cache_read_tokens: 9000,
+        output_tokens: 500,
+      },
+      {
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: dayIso(-1),
+        model: 'gemini-4-neon',
+        input_tokens: 2000,
+        cache_read_tokens: 18000,
+        output_tokens: 600,
+      },
+      {
+        step_index: 3,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: dayIso(0),
+        model: 'gemini-4-neon-control',
+        input_tokens: 4000,
+        cache_read_tokens: 36000,
+        output_tokens: 1000,
+      },
+    ],
+    'conv-hm-2': [
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: dayIso(0),
+        model: 'claude-opus-5-5-medium',
+        input_tokens: 500,
+        cache_read_tokens: 1500,
+        output_tokens: 200,
+      },
+    ],
+  });
+
+  const hm = queryUsageHeatmap(paths.telemetryCacheDb, { weeks: 53, nowMs: todayNoon.getTime() });
+  assert.equal(hm.ok, true);
+  assert.equal(hm.weeks, 53);
+  assert.equal(hm.days.length, 53 * 7);
+  assert.equal(hm.summary.activeDays, 3);
+  assert.equal(hm.summary.currentStreak, 2);
+  assert.equal(hm.summary.longestStreak, 2);
+  assert.equal(hm.summary.totalCalls, 4);
+  assert.equal(hm.summary.totalTokens, 10500 + 20600 + 41000 + 2200);
+  assert.ok(hm.summary.peakDay && hm.summary.peakDay.totalTokens === 43200);
+
+  const todayCell = hm.days.find((d) => d.isToday);
+  assert.ok(todayCell);
+  assert.equal(todayCell.convCount, 2);
+  assert.equal(todayCell.calls, 2);
+  assert.equal(todayCell.topModels[0].id, 'gemini-4-neon-control');
+  assert.equal(todayCell.tokenLevel, 4);
+
+  const filtered = queryUsageHeatmap(paths.telemetryCacheDb, {
+    weeks: 53,
+    model: 'claude-opus-5-5-medium',
+    nowMs: todayNoon.getTime(),
+  });
+  assert.equal(filtered.summary.activeDays, 1);
+  assert.equal(filtered.summary.totalTokens, 2200);
+  assert.ok(filtered.models.length >= 3, 'model filter dropdown preserves all available models');
 });

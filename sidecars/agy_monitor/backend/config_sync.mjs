@@ -296,7 +296,7 @@ const MANAGED_BOOST_HOOKS = Object.freeze([
     hookKey: 'agy-session-handoff',
     boostKey: 'sessionHandoff',
     template: Object.freeze({
-      enabled: false,
+      enabled: true,
       PreInvocation: [
         {
           type: 'command',
@@ -307,6 +307,18 @@ const MANAGED_BOOST_HOOKS = Object.freeze([
     }),
   }),
 ]);
+
+const MASTERY_HOOK_KEY = 'agy-mastery-self-summary';
+const MASTERY_HOOK_TEMPLATE = Object.freeze({
+  enabled: true,
+  PreInvocation: [
+    {
+      type: 'command',
+      command: 'node ./hooks/mastery_summary_hook.mjs',
+      timeout: 5,
+    },
+  ],
+});
 
 /**
  * Synchronize managed Boost lifecycle hooks (`agy-danger-guard`, `agy-session-handoff`)
@@ -356,6 +368,52 @@ export async function syncBoostHooks(paths, boost) {
 
   await atomicWriteJson(hooksFile, nextDoc);
   return { ok: true, enabled: anyWanted, hooksFile };
+}
+
+/**
+ * Synchronize `agy-mastery-self-summary.enabled` in `hooks.json` with `mastery_config.json`
+ * so disabling Mastery or switching to third-party mode stops Node hook spawns completely.
+ */
+export async function syncMasteryHook(paths, masteryConfig) {
+  const hooksFile = paths?.hooksFile;
+  if (!hooksFile) {
+    return { ok: false, enabled: false, reason: 'missing_hooks_path' };
+  }
+  const want = Boolean(
+    masteryConfig &&
+      typeof masteryConfig === 'object' &&
+      masteryConfig.enabled === true &&
+      (masteryConfig.source || 'self') === 'self',
+  );
+  let doc = {};
+  let existed = false;
+  try {
+    const raw = await fs.readFile(hooksFile, 'utf8');
+    existed = true;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      doc = parsed;
+    }
+  } catch {
+    existed = false;
+  }
+  if (!existed && !want) {
+    return { ok: true, enabled: false, hooksFile, skipped: true };
+  }
+  const prevEntry = doc[MASTERY_HOOK_KEY];
+  const prevEnabled = prevEntry ? prevEntry.enabled !== false : false;
+  if (existed && prevEntry && prevEnabled === want) {
+    return { ok: true, enabled: want, hooksFile, unchanged: true };
+  }
+  const nextDoc = {
+    ...doc,
+    [MASTERY_HOOK_KEY]:
+      prevEntry && typeof prevEntry === 'object'
+        ? { ...prevEntry, enabled: want }
+        : { ...MASTERY_HOOK_TEMPLATE, enabled: want },
+  };
+  await atomicWriteJson(hooksFile, nextDoc);
+  return { ok: true, enabled: want, hooksFile };
 }
 
 function relativeLuminance(hex) {

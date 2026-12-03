@@ -187,6 +187,21 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
   const reqRangeTabs = reqModal ? reqModal.querySelectorAll("[data-req-range]") : [];
   const reqStatusTabs = reqModal ? reqModal.querySelectorAll("[data-req-status]") : [];
 
+  // 53-week Usage Heatmap modal DOM nodes
+  const openHeatmapBtn = document.getElementById("tokenHeatmapBtn");
+  const hmModal = document.getElementById("tokenHeatmapModal");
+  const hmRangeBadge = document.getElementById("hmRangeBadge");
+  const hmRefreshBtn = document.getElementById("hmModalRefreshBtn");
+  const hmModelSelect = document.getElementById("hmModelFilter");
+  const hmSummaryBar = document.getElementById("hmSummaryBar");
+  const hmGridScroll = document.getElementById("hmGridScroll");
+  const hmMonthRow = document.getElementById("hmMonthRow");
+  const hmCellsGrid = document.getElementById("hmCellsGrid");
+  const hmPeakNote = document.getElementById("hmPeakNote");
+  const hmDayDetail = document.getElementById("hmDayDetail");
+  const hmCloseEls = hmModal ? hmModal.querySelectorAll("[data-hm-modal-close]") : [];
+  const hmMetricTabs = hmModal ? hmModal.querySelectorAll("[data-hm-metric]") : [];
+
   let translator = t;
   let activeScope = "current";
   let activeRange = "today";
@@ -204,6 +219,15 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
     model: "",
     page: 0,
     totalCount: 0,
+    fetchSeq: 0,
+    lastData: null,
+  };
+
+  const hmState = {
+    open: false,
+    metric: "tokens",
+    model: "",
+    selectedDate: "",
     fetchSeq: 0,
     lastData: null,
   };
@@ -600,7 +624,11 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
           ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
           : row.model || "—";
       modelSpan.textContent = modelDisplay;
-      modelSpan.title = modelDisplay;
+      const reqSource = row.requestedModelLabel || row.requestedModel || "";
+      modelSpan.title =
+        reqSource && reqSource !== modelDisplay
+          ? `${modelDisplay}（请求：${reqSource}）`
+          : modelDisplay;
       tdModel.appendChild(modelSpan);
 
       // 3. 输入 (总输入 = 缓存命中 + 未命中)
@@ -893,10 +921,324 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
     cleanups.push(() => reqNextPageBtn.removeEventListener("click", onNext));
   }
 
+  // ========== 53-Week Usage Heatmap Modal ==========
+  function syncHeatmapFilterDom() {
+    hmMetricTabs.forEach((btn) => {
+      const cur = btn.getAttribute("data-hm-metric") === hmState.metric;
+      btn.classList.toggle("is-active", cur);
+      btn.setAttribute("aria-selected", String(cur));
+    });
+  }
+
+  function renderHeatmapModelOptions(models) {
+    if (!hmModelSelect) return;
+    const prevVal = hmState.model;
+    hmModelSelect.textContent = "";
+
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = tr("usage.reqAllModels", "全部模型");
+    hmModelSelect.appendChild(allOpt);
+
+    const list = Array.isArray(models) ? models : [];
+    let hasPrev = prevVal === "";
+    list.forEach((m) => {
+      const id = String(m?.id || "");
+      if (!id) return;
+      if (id === prevVal) hasPrev = true;
+      const opt = document.createElement("option");
+      opt.value = id;
+      const label =
+        id === "__unrecorded__"
+          ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
+          : id;
+      opt.textContent = `${label} (${formatCompactTokens(m.totalTokens || 0)})`;
+      hmModelSelect.appendChild(opt);
+    });
+
+    if (prevVal && !hasPrev) {
+      const staleOpt = document.createElement("option");
+      staleOpt.value = prevVal;
+      staleOpt.textContent = prevVal;
+      hmModelSelect.appendChild(staleOpt);
+    }
+    hmModelSelect.value = prevVal;
+  }
+
+  function renderHeatmapSummary(summary) {
+    if (!hmSummaryBar) return;
+    hmSummaryBar.textContent = "";
+    const s = summary || {};
+    const costText =
+      s.hasUnpriced && Number(s.estimatedCostUsd || 0) === 0
+        ? tr("usage.unpricedRef", "未定价参考")
+        : s.hasUnpriced
+          ? `${formatUsd(s.estimatedCostUsd)}+`
+          : formatUsd(s.estimatedCostUsd);
+    const chips = [
+      { label: tr("usage.heatmapTotalTokens", "53 周总 Token"), value: formatCompactTokens(s.totalTokens || 0) },
+      { label: tr("usage.heatmapTotalCalls", "总调用"), value: Number(s.totalCalls || 0).toLocaleString("en-US") },
+      { label: tr("usage.heatmapEstCost", "估算费用"), value: costText },
+      {
+        label: tr("usage.heatmapActiveDays", "活跃天数"),
+        value: `${Number(s.activeDays || 0)} / ${Number(s.totalDays || 0)}`,
+        mod: Number(s.activeDays || 0) > 0 ? "is-hit" : "",
+      },
+      {
+        label: tr("usage.heatmapStreak", "连续 / 最长"),
+        value: `${Number(s.currentStreak || 0)}d / ${Number(s.longestStreak || 0)}d`,
+      },
+    ];
+    chips.forEach((chip) => {
+      const box = document.createElement("div");
+      box.className = `req-summary-chip${chip.mod ? ` ${chip.mod}` : ""}`;
+      const lbl = document.createElement("span");
+      lbl.className = "req-summary-label";
+      lbl.textContent = chip.label;
+      const val = document.createElement("span");
+      val.className = "req-summary-val";
+      val.textContent = chip.value;
+      box.appendChild(lbl);
+      box.appendChild(val);
+      hmSummaryBar.appendChild(box);
+    });
+  }
+
+  function renderHeatmapDayDetail(day) {
+    if (!hmDayDetail) return;
+    hmDayDetail.textContent = "";
+    if (!day) {
+      const tip = document.createElement("div");
+      tip.className = "hm-detail-empty";
+      tip.textContent = tr("usage.heatmapHoverTip", "悬停或点击任意日期查看当日 Token 拆解与主力模型");
+      hmDayDetail.appendChild(tip);
+      return;
+    }
+
+    const head = document.createElement("div");
+    head.className = "hm-detail-head";
+    const dateEl = document.createElement("span");
+    dateEl.className = "hm-detail-date is-mono";
+    dateEl.textContent = day.isToday ? `${day.date} · ${tr("usage.rangeToday", "今天")}` : day.date;
+    head.appendChild(dateEl);
+
+    const statsEl = document.createElement("div");
+    statsEl.className = "hm-detail-stats";
+    const parts = [
+      `${formatCompactTokens(day.totalTokens || 0)} tok`,
+      `${Number(day.calls || 0).toLocaleString("en-US")} ${tr("usage.heatmapCallsUnit", "次请求")}`,
+      `${Number(day.convCount || 0)} ${tr("usage.heatmapConvsUnit", "会话")}`,
+    ];
+    if (day.cacheHitPct !== null && day.cacheHitPct !== undefined) {
+      parts.push(`${tr("usage.heatmapCacheHit", "命中")} ${day.cacheHitPct}%`);
+    }
+    if (day.estimatedCostUsd > 0) {
+      parts.push(formatRowCostUsd(day.estimatedCostUsd));
+    }
+    statsEl.textContent = parts.join(" · ");
+    head.appendChild(statsEl);
+    hmDayDetail.appendChild(head);
+
+    const modelsWrap = document.createElement("div");
+    modelsWrap.className = "hm-detail-models";
+    const tops = Array.isArray(day.topModels) ? day.topModels : [];
+    if (tops.length === 0) {
+      const empty = document.createElement("span");
+      empty.className = "hm-detail-empty";
+      empty.textContent = tr("usage.heatmapDayEmpty", "当日无模型请求记录");
+      modelsWrap.appendChild(empty);
+    } else {
+      tops.forEach((m) => {
+        const pill = document.createElement("span");
+        pill.className = "hm-model-chip is-mono";
+        const label =
+          m.id === "__unrecorded__"
+            ? tr("usage.unrecordedModel", "历史未记录模型（v2.33前）")
+            : m.id;
+        pill.textContent = `${label} · ${formatCompactTokens(m.totalTokens)} (${m.sharePct}%)`;
+        modelsWrap.appendChild(pill);
+      });
+    }
+    hmDayDetail.appendChild(modelsWrap);
+  }
+
+  function renderHeatmap(data) {
+    if (!hmCellsGrid) return;
+    const days = Array.isArray(data?.days) ? data.days : [];
+    const weeks = Math.max(1, Number(data?.weeks || 53));
+
+    if (hmRangeBadge) {
+      hmRangeBadge.textContent =
+        data?.startDate && data?.endDate ? `${data.startDate} ~ ${data.endDate}` : "";
+    }
+    renderHeatmapModelOptions(data?.models);
+    renderHeatmapSummary(data?.summary);
+
+    if (hmPeakNote) {
+      const pk = data?.summary?.peakDay;
+      hmPeakNote.textContent = pk
+        ? tr("usage.heatmapPeak", "峰值日：{date}（{tokens} · {calls} 次）", {
+            date: pk.date,
+            tokens: formatCompactTokens(pk.totalTokens),
+            calls: Number(pk.calls || 0).toLocaleString("en-US"),
+          })
+        : tr("usage.heatmapEmpty", "近 53 周暂无活跃用量记录");
+    }
+
+    // Month labels aligned to week columns
+    if (hmMonthRow) {
+      hmMonthRow.textContent = "";
+      hmMonthRow.style.gridTemplateColumns = `repeat(${weeks}, 12px)`;
+      let lastMonth = -1;
+      for (let w = 0; w < weeks; w += 1) {
+        const cell = days[w * 7];
+        const span = document.createElement("span");
+        span.className = "hm-month-lbl";
+        if (cell && cell.month !== lastMonth) {
+          span.textContent = `${cell.month}月`;
+          lastMonth = cell.month;
+        }
+        hmMonthRow.appendChild(span);
+      }
+    }
+
+    hmCellsGrid.textContent = "";
+    hmCellsGrid.style.gridTemplateColumns = `repeat(${weeks}, 12px)`;
+
+    let selectedObj = null;
+    if (hmState.selectedDate) {
+      selectedObj = days.find((d) => d.date === hmState.selectedDate && !d.isFuture) || null;
+    }
+    if (!selectedObj) {
+      selectedObj =
+        days.find((d) => d.isToday) ||
+        [...days].reverse().find((d) => !d.isFuture && (d.totalTokens > 0 || d.calls > 0)) ||
+        days.find((d) => !d.isFuture) ||
+        null;
+      if (selectedObj) hmState.selectedDate = selectedObj.date;
+    }
+
+    days.forEach((day) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const lv = hmState.metric === "calls" ? Number(day.callLevel || 0) : Number(day.tokenLevel || 0);
+      const isSelected = Boolean(selectedObj && day.date === selectedObj.date);
+      btn.className = `hm-cell hm-lv-${lv}${day.isFuture ? " is-future" : ""}${day.isToday ? " is-today" : ""}${isSelected ? " is-selected" : ""}`;
+      btn.disabled = Boolean(day.isFuture);
+      btn.dataset.date = day.date;
+      if (!day.isFuture) {
+        const tip = `${day.date} · ${formatCompactTokens(day.totalTokens)} tok · ${day.calls} ${tr("usage.heatmapCallsUnit", "次请求")}`;
+        btn.title = tip;
+        btn.setAttribute("aria-label", tip);
+        const selectThis = () => {
+          hmState.selectedDate = day.date;
+          hmCellsGrid.querySelectorAll(".hm-cell.is-selected").forEach((el) => el.classList.remove("is-selected"));
+          btn.classList.add("is-selected");
+          renderHeatmapDayDetail(day);
+        };
+        btn.addEventListener("mouseenter", () => renderHeatmapDayDetail(day));
+        btn.addEventListener("focus", () => renderHeatmapDayDetail(day));
+        btn.addEventListener("click", selectThis);
+      }
+      hmCellsGrid.appendChild(btn);
+    });
+
+    renderHeatmapDayDetail(selectedObj);
+    if (hmGridScroll) {
+      hmGridScroll.scrollLeft = hmGridScroll.scrollWidth;
+    }
+  }
+
+  async function fetchHeatmap() {
+    if (!hmState.open || destroyed) return;
+    const seq = ++hmState.fetchSeq;
+    syncHeatmapFilterDom();
+    if (hmRefreshBtn) hmRefreshBtn.classList.add("is-spinning");
+    if (hmDayDetail && !hmState.lastData) {
+      hmDayDetail.textContent = tr("usage.heatmapLoading", "正在聚合 53 周用量数据…");
+    }
+
+    try {
+      const qs = new URLSearchParams({ weeks: "53" });
+      if (hmState.model) qs.set("model", hmState.model);
+      const data = await requestJson(apiFetch, `/api/telemetry/heatmap?${qs.toString()}`);
+      if (destroyed || !hmState.open || seq !== hmState.fetchSeq) return;
+      hmState.lastData = data;
+      renderHeatmap(data);
+    } catch (err) {
+      if (destroyed || !hmState.open || seq !== hmState.fetchSeq) return;
+      const msg = err?.message || tr("usage.heatmapLoadError", "加载 53 周热力图失败");
+      if (hmDayDetail) hmDayDetail.textContent = msg;
+      onToast?.(msg, "error");
+    } finally {
+      if (hmRefreshBtn && seq === hmState.fetchSeq) {
+        hmRefreshBtn.classList.remove("is-spinning");
+      }
+    }
+  }
+
+  function openHeatmapModal() {
+    if (!hmModal) return;
+    hmState.open = true;
+    hmModal.hidden = false;
+    void fetchHeatmap();
+  }
+
+  function closeHeatmapModal() {
+    if (!hmModal || !hmState.open) return;
+    hmState.open = false;
+    hmState.fetchSeq += 1;
+    hmModal.hidden = true;
+  }
+
+  if (openHeatmapBtn) {
+    const onOpenHm = () => openHeatmapModal();
+    openHeatmapBtn.addEventListener("click", onOpenHm);
+    cleanups.push(() => openHeatmapBtn.removeEventListener("click", onOpenHm));
+  }
+
+  hmCloseEls.forEach((el) => {
+    const onCloseHm = () => closeHeatmapModal();
+    el.addEventListener("click", onCloseHm);
+    cleanups.push(() => el.removeEventListener("click", onCloseHm));
+  });
+
+  if (hmRefreshBtn) {
+    const onRefreshHm = () => void fetchHeatmap();
+    hmRefreshBtn.addEventListener("click", onRefreshHm);
+    cleanups.push(() => hmRefreshBtn.removeEventListener("click", onRefreshHm));
+  }
+
+  hmMetricTabs.forEach((btn) => {
+    const onMetricClick = () => {
+      const next = btn.getAttribute("data-hm-metric");
+      if (!next || next === hmState.metric) return;
+      hmState.metric = next;
+      syncHeatmapFilterDom();
+      if (hmState.lastData) renderHeatmap(hmState.lastData);
+    };
+    btn.addEventListener("click", onMetricClick);
+    cleanups.push(() => btn.removeEventListener("click", onMetricClick));
+  });
+
+  if (hmModelSelect) {
+    const onHmModelChange = () => {
+      hmState.model = hmModelSelect.value || "";
+      void fetchHeatmap();
+    };
+    hmModelSelect.addEventListener("change", onHmModelChange);
+    cleanups.push(() => hmModelSelect.removeEventListener("change", onHmModelChange));
+  }
+
   const onKeyDown = (e) => {
-    if (e.key === "Escape" && reqState.open) {
-      e.stopImmediatePropagation?.();
-      closeRequestsModal();
+    if (e.key === "Escape") {
+      if (hmState.open) {
+        e.stopImmediatePropagation?.();
+        closeHeatmapModal();
+      } else if (reqState.open) {
+        e.stopImmediatePropagation?.();
+        closeRequestsModal();
+      }
     }
   };
   document.addEventListener("keydown", onKeyDown, true);
@@ -926,10 +1268,15 @@ export function createTokenUsage({ apiFetch, t, onFilterChange, getActiveConvCon
         syncReqModalFilterDom();
         renderReqRows(reqState.lastData);
       }
+      if (hmState.open && hmState.lastData) {
+        syncHeatmapFilterDom();
+        renderHeatmap(hmState.lastData);
+      }
     },
     destroy() {
       destroyed = true;
       closeRequestsModal();
+      closeHeatmapModal();
       cleanups.forEach((fn) => fn());
       cleanups.length = 0;
     },

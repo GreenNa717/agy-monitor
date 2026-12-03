@@ -21,24 +21,28 @@ import path from 'node:path';
 import {
   DEFAULT_SEARCH_INLINE_BYTES,
   autoRecordLedgerEvent,
+  deriveLedgerScopeKey,
   distillGitDiffOutput,
   distillSearchHitLines,
   formatSearchHitLine,
   resetReadDeltaCache,
   runContextLedger,
   runReadDelta,
+  seedReadDeltaSnapshot,
   summarizeCheckOutput,
 } from './context_opt.mjs';
 
 export {
   DEFAULT_SEARCH_INLINE_BYTES,
   autoRecordLedgerEvent,
+  deriveLedgerScopeKey,
   distillGitDiffOutput,
   distillSearchHitLines,
   formatSearchHitLine,
   resetReadDeltaCache,
   runContextLedger,
   runReadDelta,
+  seedReadDeltaSnapshot,
   summarizeCheckOutput,
 };
 
@@ -315,29 +319,193 @@ function execFileSimple(cmd, args, { cwd, timeoutMs = 15000 } = {}) {
   });
 }
 
+function killProcessTreeBestEffort(child, onDone = null) {
+  const done = () => {
+    if (typeof onDone === 'function') onDone();
+  };
+  if (!child) {
+    done();
+    return;
+  }
+  const pid = Number(child.pid) || 0;
+  if (process.platform === 'win32') {
+    if (pid > 0) {
+      try {
+        // Must run taskkill /T BEFORE child.kill(), otherwise Windows breaks the parent->child tree link
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {
+          try {
+            child.kill();
+          } catch {
+            // ignore
+          }
+          done();
+        });
+        return;
+      } catch {
+        // fall through to direct kill
+      }
+    }
+    try {
+      child.kill();
+    } catch {
+      // ignore
+    }
+    done();
+    return;
+  }
+  if (pid > 0) {
+    try {
+      process.kill(-pid, 'SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // ignore
+  }
+  const hardKill = setTimeout(() => {
+    if (pid > 0) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+    done();
+  }, 400);
+  hardKill.unref?.();
+}
+
+const WIN_POWERSHELL_HINT_RE =
+  /(\$env:|\$PSVersionTable|\$_|\$\(|@\{|@\(|`|\b(?:Get|Set|New|Remove|Add|Clear|Copy|Move|Rename|Invoke|Select|Where|ForEach|Sort|Measure|Format|Out|Write|Start|Stop|Test|Import|Export|ConvertTo|ConvertFrom|Resolve|Join|Split)-[A-Za-z]+\b|\s-(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|in|and|or|not|replace|split|join)\b|[*3-6]>&1)/i;
+
+function hasUnquotedSemicolon(cmd) {
+  let quote = '';
+  for (let i = 0; i < cmd.length; i += 1) {
+    const ch = cmd[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ';') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Decide whether a Windows shell command requires powershell.exe instead of lightweight cmd.exe.
+ * Using cmd.exe for standard commands (npm/node/git/cargo/pytest) saves ~700-1000ms of PowerShell
+ * cold-start per command while cleanly executing .cmd/.bat shims without Node CVE-2024-27980 EINVAL.
+ */
+export function shouldUsePowerShellOnWin(command) {
+  const s = String(command || '').trim();
+  if (!s) return false;
+  if (/^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b/i.test(s)) return false;
+  if (WIN_POWERSHELL_HINT_RE.test(s)) return true;
+  if (hasUnquotedSemicolon(s)) return true;
+  return false;
+}
+
 function runShellCommand(command, { cwd, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
     const start = Date.now();
     const isWin = process.platform === 'win32';
-    const child = spawn(
-      isWin ? 'powershell.exe' : '/bin/sh',
-      isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-lc', command],
-      { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
-    );
+    const child = isWin
+      ? shouldUsePowerShellOnWin(command)
+        ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+            cwd,
+            windowsHide: true,
+            detached: false,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
+        : spawn(command, {
+            shell: process.env.ComSpec || 'cmd.exe',
+            cwd,
+            windowsHide: true,
+            detached: false,
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
+      : spawn('/bin/sh', ['-lc', command], {
+          cwd,
+          windowsHide: true,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
 
     const outChunks = [];
     const errChunks = [];
     let totalBytes = 0;
     const capBytes = 1024 * 1024;
     let timedOut = false;
+    let settled = false;
+    let forceResolveTimer = null;
+    let exitGraceTimer = null;
+
+    const finish = (code, spawnErr = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (forceResolveTimer) clearTimeout(forceResolveTimer);
+      if (exitGraceTimer) clearTimeout(exitGraceTimer);
+      if (spawnErr) {
+        resolve({
+          ok: false,
+          exitCode: 1,
+          timedOut,
+          durationMs: Date.now() - start,
+          output: spawnErr?.message || 'spawn failed',
+        });
+        return;
+      }
+      const stdout = Buffer.concat(outChunks).toString('utf8');
+      const stderr = Buffer.concat(errChunks).toString('utf8');
+      const combined = [stdout, stderr].filter(Boolean).join(stdout && stderr ? '\n' : '');
+      resolve({
+        ok: !timedOut && code === 0,
+        exitCode: timedOut ? 124 : Number(code ?? 1),
+        timedOut,
+        durationMs: Date.now() - start,
+        output: combined,
+      });
+    };
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      killProcessTreeBestEffort(child, () => {
+        try {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        } catch {
+          // ignore
+        }
+        finish(124);
+      });
+      // Guarantee settlement even if taskkill itself stalls on Windows
+      forceResolveTimer = setTimeout(() => {
+        try {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        } catch {
+          // ignore
+        }
+        finish(124);
+      }, 2500);
+      forceResolveTimer.unref?.();
     }, Math.max(1000, Math.min(120000, timeoutMs)));
 
     child.stdout?.on('data', (d) => {
@@ -353,30 +521,23 @@ function runShellCommand(command, { cwd, timeoutMs = 30000 } = {}) {
       }
     });
 
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({
-        ok: false,
-        exitCode: 1,
-        timedOut,
-        durationMs: Date.now() - start,
-        output: err?.message || 'spawn failed',
-      });
+    child.on('error', (err) => finish(1, err));
+    // If the main shell exits cleanly while a detached grandchild keeps stdio pipes open,
+    // settle with the real exit code after a brief 800ms flush grace instead of hitting timeout 124.
+    child.on('exit', (code) => {
+      if (settled || timedOut || exitGraceTimer) return;
+      exitGraceTimer = setTimeout(() => {
+        try {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        } catch {
+          // ignore
+        }
+        finish(code);
+      }, 800);
+      exitGraceTimer.unref?.();
     });
-
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      const stdout = Buffer.concat(outChunks).toString('utf8');
-      const stderr = Buffer.concat(errChunks).toString('utf8');
-      const combined = [stdout, stderr].filter(Boolean).join(stdout && stderr ? '\n' : '');
-      resolve({
-        ok: !timedOut && code === 0,
-        exitCode: timedOut ? 124 : Number(code ?? 1),
-        timedOut,
-        durationMs: Date.now() - start,
-        output: combined,
-      });
-    });
+    child.on('close', (code) => finish(code));
   });
 }
 
@@ -478,10 +639,24 @@ export async function runBatchSearch({
   const results = await Promise.all(
     list.map(async (q, idx) => {
       const type = String(q?.type || 'text').toLowerCase();
-      const pattern = String(q?.pattern || '').trim();
+      const isGitShorthand =
+        type === 'git_status' ||
+        type === 'git_log' ||
+        type === 'git_diff' ||
+        type === 'git_branch' ||
+        type === 'git_show';
+      let pattern = String(
+        q?.pattern ??
+          (type === 'glob' ? q?.glob : '') ??
+          (type === 'git' || isGitShorthand ? q?.gitArgs ?? q?.git_cmd ?? q?.command ?? q?.args : '') ??
+          '',
+      ).trim();
+      if (type === 'git' && /^git\s+/i.test(pattern)) {
+        pattern = pattern.replace(/^git\s+/i, '').trim();
+      }
       const targetDir = resolveSafePath(baseCwd, q?.path || '');
       const limit = Math.max(1, Math.min(80, Number(q?.maxResults) || (type === 'outline' ? 60 : 20)));
-      const globRe = q?.glob ? globToRegex(q.glob) : null;
+      const globRe = type !== 'glob' && q?.glob ? globToRegex(q.glob) : null;
 
       if (type === 'outline') {
         const outlineTarget = q?.path ? targetDir : pattern ? resolveSafePath(baseCwd, pattern) : '';
@@ -511,15 +686,27 @@ export async function runBatchSearch({
         };
       }
 
-      if (!pattern) {
-        return { index: idx, type, ok: false, error: 'pattern 不能为空' };
-      }
+      if (type === 'git' || isGitShorthand) {
+        let effectiveGitPattern = pattern;
+        if (type === 'git_status') {
+          effectiveGitPattern = pattern ? `status ${pattern}` : 'status --short';
+        } else if (type === 'git_log') {
+          const n = Math.max(1, Math.min(50, Number(q?.limit || q?.maxResults) || 10));
+          effectiveGitPattern = pattern ? `log ${pattern}` : `log --oneline -n ${n}`;
+        } else if (type === 'git_diff') {
+          effectiveGitPattern = pattern ? `diff ${pattern}` : 'diff --stat';
+        } else if (type === 'git_branch') {
+          effectiveGitPattern = pattern ? `branch ${pattern}` : 'branch --show-current';
+        } else if (type === 'git_show') {
+          effectiveGitPattern = pattern ? `show ${pattern}` : 'show --stat HEAD';
+        } else if (!effectiveGitPattern) {
+          effectiveGitPattern = 'status --short';
+        }
 
-      if (type === 'git') {
-        const tokens = tokenizeSimpleArgs(pattern);
+        const tokens = tokenizeSimpleArgs(effectiveGitPattern);
         const sub = (tokens[0] || '').toLowerCase();
         if (!ALLOWED_GIT_SUBCOMMANDS.has(sub)) {
-          return { index: idx, type, pattern, ok: false, error: `只允许只读 git 子命令，已拒绝: ${sub || '(empty)'}` };
+          return { index: idx, type, pattern: effectiveGitPattern, ok: false, error: `只允许只读 git 子命令，已拒绝: ${sub || '(empty)'}` };
         }
         const r = await execFileSimple('git', tokens, { cwd: targetDir, timeoutMs: 12000 });
         const rawOut = stripAnsiAndNoise(r.stdout || r.stderr);
@@ -532,7 +719,7 @@ export async function runBatchSearch({
           return {
             index: idx,
             type,
-            pattern,
+            pattern: effectiveGitPattern,
             ok: r.ok,
             output: dist.text,
             rawLogPath: dist.rawLogPath || '',
@@ -541,10 +728,14 @@ export async function runBatchSearch({
         return {
           index: idx,
           type,
-          pattern,
+          pattern: effectiveGitPattern,
           ok: r.ok,
           output: rawOut,
         };
+      }
+
+      if (!pattern) {
+        return { index: idx, type, ok: false, error: 'pattern 不能为空' };
       }
 
       const files = await getFilesForDir(targetDir);
@@ -590,7 +781,7 @@ export async function runBatchSearch({
       const filesOnly = q?.outputMode === 'files_with_matches';
       for (const f of files) {
         if (hits.length >= limit) break;
-        const rel = path.relative(targetDir, f).replace(/\\/g, '/');
+        const rel = path.relative(targetDir, f).replace(/\\/g, '/') || path.basename(f);
         if (globRe && !globRe.test(rel) && !globRe.test(path.basename(rel))) continue;
         let stat;
         try {
@@ -665,6 +856,8 @@ export async function runApplyEdits({
   dryRun = false,
   verify = '',
   compact = false,
+  smartFilter = false,
+  cacheDir = '',
 } = {}) {
   const list = Array.isArray(edits) ? edits.slice(0, MAX_EDIT_FILES) : [];
   if (list.length === 0) {
@@ -673,7 +866,7 @@ export async function runApplyEdits({
 
   const baseCwd = path.resolve(cwd || process.cwd());
   const maxBytes = compact ? COMPACT_MAX_BYTES : GENEROUS_MAX_BYTES;
-  const staged = [];
+  const stagedByPath = new Map();
   const errors = [];
 
   for (let idx = 0; idx < list.length; idx += 1) {
@@ -684,28 +877,64 @@ export async function runApplyEdits({
       continue;
     }
     const fullPath = resolveSafePath(baseCwd, relOrAbs);
+    const pathKey = process.platform === 'win32' ? fullPath.toLowerCase() : fullPath;
+    const relPath = path.relative(baseCwd, fullPath) || relOrAbs;
 
     if (typeof item.content === 'string' && item.create) {
-      staged.push({ fullPath, relPath: path.relative(baseCwd, fullPath) || relOrAbs, nextContent: item.content, created: true, hunksApplied: 1 });
+      const normContent = item.content.replace(/\r\n/g, '\n');
+      stagedByPath.set(pathKey, {
+        fullPath,
+        relPath,
+        usesCrlf: item.content.includes('\r\n'),
+        text: normContent,
+        origContent: null,
+        nextContent: item.content,
+        created: true,
+        hunksApplied: 1,
+      });
       continue;
     }
 
-    let raw;
-    try {
-      raw = await fs.readFile(fullPath, 'utf8');
-    } catch (err) {
-      errors.push(`${relOrAbs}: 读取失败 (${err?.code || err?.message})`);
-      continue;
+    let entry = stagedByPath.get(pathKey) || null;
+    if (!entry) {
+      let raw;
+      try {
+        raw = await fs.readFile(fullPath, 'utf8');
+      } catch (err) {
+        errors.push(`${relOrAbs}: 读取失败 (${err?.code || err?.message})`);
+        continue;
+      }
+      entry = {
+        fullPath,
+        relPath,
+        usesCrlf: raw.includes('\r\n'),
+        text: raw.replace(/\r\n/g, '\n'),
+        origContent: raw,
+        nextContent: raw,
+        created: false,
+        hunksApplied: 0,
+        driftCorrected: 0,
+      };
     }
 
-    const usesCrlf = raw.includes('\r\n');
-    let text = raw.replace(/\r\n/g, '\n');
-    const hunks = Array.isArray(item.hunks) ? item.hunks : [];
+    let hunks = Array.isArray(item.hunks) ? item.hunks : [];
+    if (hunks.length === 0 && typeof item.target === 'string' && item.target.length > 0 && item.replacement !== undefined) {
+      hunks = [
+        {
+          target: item.target,
+          replacement: item.replacement,
+          startLine: item.startLine,
+          endLine: item.endLine,
+          replaceAll: item.replaceAll,
+        },
+      ];
+    }
     if (hunks.length === 0) {
-      errors.push(`${relOrAbs}: hunks 不能为空`);
+      errors.push(`${relOrAbs}: hunks 不能为空（请传 hunks: [{ target, replacement }] 或扁平 target/replacement）`);
       continue;
     }
 
+    let text = entry.text;
     let fileFailed = false;
     for (let hi = 0; hi < hunks.length; hi += 1) {
       const h = hunks[hi];
@@ -727,38 +956,68 @@ export async function runApplyEdits({
         continue;
       }
 
+      const hasLineWindow =
+        (Number.isInteger(h?.startLine) && h.startLine > 1) ||
+        (Number.isInteger(h?.endLine) && h.endLine > 0);
       let searchStart = 0;
       let searchEnd = text.length;
-      if (Number.isInteger(h?.startLine) && h.startLine > 1) {
+      if (hasLineWindow) {
         const lines = text.split('\n');
-        searchStart = lines.slice(0, h.startLine - 1).join('\n').length + (h.startLine > 1 ? 1 : 0);
-      }
-      if (Number.isInteger(h?.endLine) && h.endLine > 0) {
-        const lines = text.split('\n');
-        searchEnd = lines.slice(0, h.endLine).join('\n').length;
+        if (Number.isInteger(h?.startLine) && h.startLine > 1) {
+          searchStart = lines.slice(0, h.startLine - 1).join('\n').length + 1;
+        }
+        if (Number.isInteger(h?.endLine) && h.endLine > 0) {
+          searchEnd = lines.slice(0, h.endLine).join('\n').length;
+        }
+        if (searchEnd < searchStart) searchEnd = text.length;
       }
 
       const slice = text.slice(searchStart, searchEnd);
-      const pos = slice.indexOf(target);
-      if (pos === -1) {
+      const firstPos = slice.indexOf(target);
+      let absPos = -1;
+
+      if (firstPos !== -1) {
+        if (slice.indexOf(target, firstPos + 1) !== -1) {
+          errors.push(
+            `${relOrAbs} hunk #${hi + 1}: 目标文本${hasLineWindow ? '在指定行区间内' : ''}出现多处匹配，请补充更多上下文行或显式设置 replaceAll: true`,
+          );
+          fileFailed = true;
+          break;
+        }
+        absPos = searchStart + firstPos;
+      } else if (hasLineWindow) {
+        // Line-number drift fallback: auto-correct ONLY when target has a strictly unique exact match in the whole file
+        const fullFirst = text.indexOf(target);
+        if (fullFirst !== -1) {
+          if (text.indexOf(target, fullFirst + 1) !== -1) {
+            errors.push(
+              `${relOrAbs} hunk #${hi + 1}: 指定行区间内未命中，且全文存在多处匹配无法自动纠偏，请修正行号或补充上下文`,
+            );
+            fileFailed = true;
+            break;
+          }
+          absPos = fullFirst;
+          entry.driftCorrected = (entry.driftCorrected || 0) + 1;
+        }
+      }
+
+      if (absPos === -1) {
         errors.push(`${relOrAbs} hunk #${hi + 1}: 未找到匹配文本`);
         fileFailed = true;
         break;
       }
-      const absPos = searchStart + pos;
       text = text.slice(0, absPos) + replacement + text.slice(absPos + target.length);
     }
 
     if (!fileFailed) {
-      staged.push({
-        fullPath,
-        relPath: path.relative(baseCwd, fullPath) || relOrAbs,
-        nextContent: usesCrlf ? text.replace(/\n/g, '\r\n') : text,
-        created: false,
-        hunksApplied: hunks.length,
-      });
+      entry.text = text;
+      entry.nextContent = entry.usesCrlf ? text.replace(/\n/g, '\r\n') : text;
+      entry.hunksApplied += hunks.length;
+      stagedByPath.set(pathKey, entry);
     }
   }
+
+  const staged = [...stagedByPath.values()];
 
   // Atomic guarantee: if any file failed validation, touch 0 files on disk
   if (errors.length > 0) {
@@ -768,23 +1027,41 @@ export async function runApplyEdits({
 
   if (!dryRun) {
     for (const s of staged) {
+      if (typeof s.origContent === 'string') {
+        seedReadDeltaSnapshot(s.fullPath, s.origContent);
+      }
       await fs.mkdir(path.dirname(s.fullPath), { recursive: true });
       await fs.writeFile(s.fullPath, s.nextContent, 'utf8');
     }
   }
 
-  const summaryLines = staged.map(
-    (s) => `${dryRun ? '[dryRun] ' : ''}${s.created ? 'CREATE' : 'EDIT'} ${s.relPath} (${s.hunksApplied} hunk${s.hunksApplied > 1 ? 's' : ''})`,
-  );
+  const summaryLines = staged.map((s) => {
+    const driftTag = s.driftCorrected > 0 ? `, ${s.driftCorrected} drift-corrected` : '';
+    return `${dryRun ? '[dryRun] ' : ''}${s.created ? 'CREATE' : 'EDIT'} ${s.relPath} (${s.hunksApplied} hunk${s.hunksApplied > 1 ? 's' : ''}${driftTag})`;
+  });
 
   let verifyResult = null;
   if (!dryRun && typeof verify === 'string' && verify.trim()) {
-    verifyResult = await runShellCommand(verify.trim(), { cwd: baseCwd, timeoutMs: 60000 });
-    summaryLines.push(
-      `[verify] ${verifyResult.ok ? 'PASS' : `FAIL (exit ${verifyResult.exitCode})`} (${verifyResult.durationMs}ms)`,
-    );
-    if (!verifyResult.ok || !compact) {
-      if (verifyResult.output) summaryLines.push(verifyResult.output);
+    const verifyCmd = verify.trim();
+    verifyResult = await runShellCommand(verifyCmd, { cwd: baseCwd, timeoutMs: 60000 });
+    if (smartFilter) {
+      const sum = await summarizeCheckOutput(verifyResult.output, {
+        ok: verifyResult.ok,
+        exitCode: verifyResult.exitCode,
+        timedOut: verifyResult.timedOut,
+        durationMs: verifyResult.durationMs,
+        label: 'verify',
+        command: verifyCmd,
+        cacheDir,
+      });
+      summaryLines.push(sum.text);
+    } else {
+      summaryLines.push(
+        `[verify] ${verifyResult.ok ? 'PASS' : `FAIL (exit ${verifyResult.exitCode})`} (${verifyResult.durationMs}ms)`,
+      );
+      if (!verifyResult.ok || !compact) {
+        if (verifyResult.output) summaryLines.push(verifyResult.output);
+      }
     }
   }
 
@@ -793,6 +1070,15 @@ export async function runApplyEdits({
     ok: !verifyResult || verifyResult.ok,
     dryRun: Boolean(dryRun),
     filesModified: dryRun ? 0 : staged.length,
+    modifiedPaths: staged.map((s) => s.relPath),
+    verifyOutcome: verifyResult
+      ? {
+          command: verify.trim(),
+          ok: verifyResult.ok,
+          exitCode: verifyResult.exitCode,
+          durationMs: verifyResult.durationMs,
+        }
+      : null,
     truncated: folded.truncated,
     outputBytes: folded.outputBytes,
     text: folded.text,
@@ -806,7 +1092,7 @@ export async function runChecks({
   commands = [],
   cwd = process.cwd(),
   concurrency = 4,
-  timeoutSec = 45,
+  timeoutSec = 60,
   compact = false,
   smartFilter = false,
   cacheDir = '',
@@ -828,7 +1114,7 @@ export async function runChecks({
 
   const baseCwd = path.resolve(cwd || process.cwd());
   const poolSize = Math.max(1, Math.min(6, Number(concurrency) || 4));
-  const timeoutMs = Math.max(1000, Math.min(120000, (Number(timeoutSec) || 45) * 1000));
+  const timeoutMs = Math.max(1000, Math.min(120000, (Number(timeoutSec) || 60) * 1000));
   const maxBytes = compact ? COMPACT_MAX_BYTES : GENEROUS_MAX_BYTES;
 
   const outcomes = new Array(list.length);
@@ -906,12 +1192,12 @@ export function buildBoostRulesBlock(rawBoost) {
   ];
   if (boost.contextOpt) {
     lines.push(
-      '- **上下文优化**：跑单测/构建直接调 `boost_run_checks({ commands: ["..."], cwd })`（全绿压成2行，失败仅留报错与日志指针）；常规首读直走原生 `read_file`（刚读过且未改的文件勿重复读），大文件改后复读可用 `boost_read_delta({ path, startLine, endLine, cwd })`（支持子区间命中与差量返回）；仅长任务切换或 `/compact` 前才用 `boost_context_ledger({ action, task, changed, verified, unverified })` 记账防漏，短对话勿额外调账本。',
+      '- **上下文优化**：跑单测/构建直接调 `boost_run_checks({ commands: ["..."], cwd })`（全绿压成2行并自动标出编译告警或 0 告警，失败仅留报错与日志指针）；常规首读与局部精读直走原生 `read_file`（刚读过且未改勿重读），仅反复核对同一大文件（>500行）差异时用 `boost_read_delta({ path, startLine, endLine, cwd })`；`boost_apply_edits`/`boost_run_checks` 会自动记账，仅在刚经历 `<CONTEXT_SUMMARY>` 压缩恢复长任务时调 `boost_context_ledger({ action: "snapshot" })` 核对已改/已测边界防失忆。',
     );
   }
   if (boost.batchOps) {
     lines.push(
-      '- **打包合并做**：需要执行多处检索、多文件关联修改或多项检查时，优先使用 `boost_mcp` 批量工具合并为单次调用：`boost_batch_search({ queries })`（支持 text/regex/glob/fuzzy/outline 文件大纲/只读 git，读大文件前优先用 `outline` 或检索定位行号再局部精读）、`boost_apply_edits({ edits, verify })`（原子多文件编辑并可顺带校验）、`boost_run_checks({ commands })`（并发运行检查并折叠冗余日志）。',
+      '- **打包合并做**：多处检索、多文件关联修改或多项检查优先直调预加载核心工具（均须传工作区绝对路径 `cwd`）：`boost_batch_search({ queries, cwd })`（支持 text/regex/glob/fuzzy/outline 及 git/git_status/git_log/git_diff）、`boost_apply_edits({ edits, cwd, verify })`（原子多文件编辑，支持 `hunks` 或单块 `target/replacement` 并可顺带校验）、`boost_run_checks({ commands, cwd })`（并发运行检查并折叠冗余日志）。',
     );
   }
   if (boost.ttftBoost) {

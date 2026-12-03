@@ -105,7 +105,15 @@
 }
 
 .monitor-pet-panel {
-  gap: 8px;
+  gap: 10px;
+}
+
+.monitor-pet-panel .theme-section {
+  padding: 13px 15px;
+  border-radius: calc(var(--ui-radius) + 2px);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-surface) 46%, transparent);
+  gap: 10px;
 }
 
 .pet-title-line {
@@ -1072,6 +1080,8 @@ html.ui-minimal .monitor-pet-panel {
 }
 
 html.ui-minimal .monitor-pet-panel .theme-section {
+  padding: 14px 16px;
+  gap: 10px;
   border-radius: 18px;
   border: 1px solid var(--m-edge, var(--border-hairline));
   background: var(--m-glass, var(--bg-surface));

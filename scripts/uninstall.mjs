@@ -192,14 +192,31 @@ export function uninstallPlugin({
   let purgedData = false;
   if (purgeData) {
     if (fs.existsSync(pluginDataDir)) {
-      rmDirSyncWithRetry(pluginDataDir);
-      purgedData = true;
+      if (asarPendingRestart) {
+        const keepPending = new Set(['pending_asar_job.json', 'pending_asar_worker.pid', 'backups']);
+        for (const entry of fs.readdirSync(pluginDataDir, { withFileTypes: true })) {
+          if (keepPending.has(entry.name)) continue;
+          try {
+            rmDirSyncWithRetry(path.join(pluginDataDir, entry.name));
+            purgedData = true;
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        rmDirSyncWithRetry(pluginDataDir);
+        purgedData = true;
+      }
     }
     if (fs.existsSync(sidecarDataDir)) {
       rmDirSyncWithRetry(sidecarDataDir);
       purgedData = true;
     }
-    log('[4/4] 已彻底清除个人配置、自定义壁纸与本地缓存数据');
+    log(
+      asarPendingRestart
+        ? '[4/4] 已清除个人配置与缓存（已保留原版 app.asar 备份以待客户端退出后还原）'
+        : '[4/4] 已彻底清除个人配置、自定义壁纸与本地缓存数据',
+    );
   } else {
     log(`[4/4] 已保留个人配置与壁纸目录（已清理运行时注入缓存）：${pluginDataDir}`);
     log('      （如需连同个人配置一并清空，可追加参数 --purge-data）');

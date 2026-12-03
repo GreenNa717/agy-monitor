@@ -13,6 +13,17 @@
 
 const BUILTIN_CHANGELOG_ENTRIES = Object.freeze([
   {
+    version: "1.4.3",
+    date: "2026-12-03",
+    title: "53 周热力图、`Ctrl+K` 全会话搜索、真实 model_id 分组与核心工具 Eager 加速",
+    items: [
+      "【热力图与检索】「模型 Token 用量」新增 **53 周 Token / 活跃度热力图**（支持按 Token/请求数零请求切换、按真实 `model_id` 筛选、连续活跃天数与每日 Top 3 模型拆解）；顶栏新增 **`Ctrl+K` 全会话全文搜索**，零侵入检索全部历史 **命令 / 代码块 / 对话**（空搜可直览最近命令与代码，支持一键复制与跳转会话）。",
+      "【真实模型分组】Token 用量统计、日志模型列表与单次请求明细统一改为 **优先按上游真实返回的 `model_id`（`upstream_model`）分组**（同槽位灰测切流如 `gemini-4-neon` 与 `gemini-4-neon-control` 自动拆清，悬停仍保留原请求档位对照）。",
+      "【核心加速与防错】在 `mcp_config.json` 严格按官方嵌套格式仅将 **3 个高频核心工具（`boost_batch_search` / `boost_apply_edits` / `boost_run_checks`）设为 Eager 预加载**；新增 **全局 MCP 强制 `cwd` 校验** 杜绝相对路径误改插件目录；`boost_read_session` 默认压缩至 **≤8.6KB UTF-8 零落盘**；Windows `run_checks` 常规命令改走轻量 `cmd.exe`（省 **700–1,044ms/命令**，PS 语法自动回退）；`apply_edits` 补齐 **多处重复匹配冲突拦截、同文件多段串联与行号漂移唯一匹配兜底**。",
+      "【引擎与卸载加固】补齐 14 项实证审计修复：`boost_mcp` 脚本更新空闲自动重载、多仓分账隔离、超时杀进程树防卡死、`mastery_summary_hook` 彻底跳过 Subagent、`session_handoff_hook` 零 SQLite 秒退、升级/同步自动刷新受控 Boost 规则块、一键卸载新增 `uninstalling.lock` 防抢主与 WSL2 伴生清理；并修复 **桌宠页卡片内边距** 与 **「其他」页免 TUN/Gemini 网络优化上下双行布局**。",
+    ],
+  },
+  {
     version: "1.4.2",
     date: "2026-12-03",
     title: "「其他」页一键修复本机设置并卸载 & 美化工作台画廊重构",

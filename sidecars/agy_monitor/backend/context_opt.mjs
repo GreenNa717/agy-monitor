@@ -159,6 +159,24 @@ function extractRunnerStats(lines) {
 
 const PASSING_NOISE_RE = /^(?:✔|✓|ok\s+\d+|PASS\b|ℹ\s+(?:suites|cancelled|todo|skipped\s+0|fail\s+0)|>\s+\S)/;
 const FAIL_SIGNAL_RE = /(?:✖|✗|✘|\bFAIL(?:ED)?\b|AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|ERR_[A-Z0-9_]+|\bError:|Traceback \(most recent|Expected:|Actual:|failing tests:|error TS\d+:|panicked at|--- FAIL:)/i;
+const COMPILER_WARNING_RE = /(?:^warning(?:\[[^\]]+\])?:|:\d+:\d+:\s*warning\b|\bwarning\s+(?:TS|CS)\d+:|\b\d+\s+warnings?\s+generated\b)/i;
+const BENIGN_WARNING_RE = /(?:ExperimentalWarning|DeprecationWarning|^npm\s+warn\b|warning:\s+profiles for the non root package)/i;
+
+function extractCompilerWarnings(lines, maxItems = 4) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (!t || BENIGN_WARNING_RE.test(t)) continue;
+    if (!COMPILER_WARNING_RE.test(t)) continue;
+    const key = t.slice(0, 120);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t.length > 160 ? `${t.slice(0, 157)}...` : t);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
 
 /**
  * Intelligently summarize a single command/test run output to slash input tokens
@@ -191,6 +209,7 @@ export async function summarizeCheckOutput(
     if (originalBytes > 512 && cacheDir) {
       rawLogPath = await persistRawCheckLog(cacheDir, label, cleaned);
     }
+    const warnings = extractCompilerWarnings(lines, 4);
     const bodyLines = [header];
     if (originalBytes > 0) {
       const savedBytes = Math.max(0, originalBytes - Buffer.byteLength(header, 'utf8'));
@@ -198,9 +217,15 @@ export async function summarizeCheckOutput(
       if (lines.length <= 3 && originalBytes <= 240) {
         bodyLines.push(...lines);
       } else {
+        const warnTag = warnings.length > 0 ? ` · ${warnings.length} 告警` : ' · 0 告警';
         bodyLines.push(
-          `  已滤除 ${lines.length} 行常规通过日志（原 ${formatBytes(originalBytes)} -> 省 ~${savedPct}%）${rawLogPath ? ` · 原文: ${rawLogPath}` : ''}`,
+          `  已滤除 ${lines.length} 行常规通过日志（原 ${formatBytes(originalBytes)} -> 省 ~${savedPct}%${warnTag}）${rawLogPath ? ` · 原文: ${rawLogPath}` : ''}`,
         );
+        if (warnings.length > 0) {
+          for (const w of warnings) {
+            bodyLines.push(`  ⚠ ${w}`);
+          }
+        }
       }
     }
     const text = bodyLines.join('\n');
@@ -209,6 +234,7 @@ export async function summarizeCheckOutput(
       originalBytes,
       outputBytes: Buffer.byteLength(text, 'utf8'),
       filtered: originalBytes > Buffer.byteLength(text, 'utf8'),
+      warningCount: warnings.length,
       rawLogPath,
       statLine,
     };
@@ -270,6 +296,33 @@ const readSnapshotCache = new Map();
 
 export function resetReadDeltaCache() {
   readSnapshotCache.clear();
+}
+
+/**
+ * Seed the delta reader cache with a pre-edit file snapshot (if not already cached)
+ * so a follow-up `boost_read_delta` after `boost_apply_edits` hits delta immediately
+ * instead of cold-missing back to a full dump.
+ */
+export function seedReadDeltaSnapshot(filePath, rawContent, { overwrite = false } = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim() || typeof rawContent !== 'string') return false;
+  if (Buffer.byteLength(rawContent, 'utf8') > MAX_READ_DELTA_BYTES) return false;
+  const resolved = path.resolve(filePath);
+  const fileKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  if (!overwrite && readSnapshotCache.has(fileKey)) return false;
+  const lines = rawContent.replace(/\r\n/g, '\n').split('\n');
+  if (lines.length === 0) return false;
+  const hash = sha1Short(lines.join('\n'));
+  lruSet(
+    readSnapshotCache,
+    fileKey,
+    upsertCachedRange(overwrite ? null : readSnapshotCache.get(fileKey), {
+      startLine: 1,
+      endLine: lines.length,
+      lines,
+      hash,
+    }),
+  );
+  return true;
 }
 
 function lruSet(map, key, val, max = MAX_READ_CACHE_ENTRIES) {
@@ -609,14 +662,65 @@ function dedupPush(arr, items, maxLen = 20) {
   return list.slice(-maxLen);
 }
 
-function normalizeScopeKey(scope) {
-  const raw = String(scope || 'default').trim();
-  return raw ? raw.slice(0, 80) : 'default';
+function normalizeChangedItem(raw, baseCwd = '') {
+  const s = String(raw || '').trim().slice(0, 180);
+  if (!s) return '';
+  if (baseCwd && (path.isAbsolute(s) || s.includes('\\'))) {
+    const resolvedBase = path.resolve(baseCwd);
+    const candidate = path.isAbsolute(s) ? path.resolve(s) : path.resolve(resolvedBase, s);
+    const rel = path.relative(resolvedBase, candidate);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      return rel.replace(/\\/g, '/');
+    }
+  }
+  return s.replace(/\\/g, '/');
 }
+
+function upsertVerified(arr, items, maxLen = 16) {
+  const list = Array.isArray(arr) ? arr.slice() : [];
+  const cmdKeyOf = (entry) => {
+    const idx = entry.lastIndexOf(' -> ');
+    return (idx > 0 ? entry.slice(0, idx) : entry).trim().toLowerCase();
+  };
+  for (const raw of Array.isArray(items) ? items : []) {
+    const s = String(raw || '').trim().slice(0, 180);
+    if (!s) continue;
+    const key = cmdKeyOf(s);
+    const existingIdx = list.findIndex((item) => cmdKeyOf(String(item || '')) === key);
+    if (existingIdx >= 0) {
+      list.splice(existingIdx, 1);
+    }
+    list.push(s);
+  }
+  return list.slice(-maxLen);
+}
+
+export function deriveLedgerScopeKey({ scope = '', cwd = '' } = {}) {
+  const explicit = String(scope || '').trim();
+  if (explicit && explicit.toLowerCase() !== 'default') {
+    return explicit.slice(0, 80);
+  }
+  const cleanCwd = String(cwd || '').trim();
+  if (cleanCwd) {
+    const resolved = path.resolve(cleanCwd);
+    const norm = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const base = path.basename(resolved).replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g, '_').slice(0, 36) || 'workspace';
+    return `${base}_${sha1Short(norm).slice(0, 6)}`;
+  }
+  return 'default';
+}
+
+function normalizeScopeKey(scope, cwd = '') {
+  return deriveLedgerScopeKey({ scope, cwd });
+}
+
+const LEDGER_STALE_MS = 24 * 60 * 60 * 1000;
 
 function formatLedgerSnapshot(scopeKey, st) {
   const lines = [`[实证账本 · ${scopeKey}]`];
-  lines.push(`当前任务: ${st.activeTask || '（未登记）'}`);
+  const isStale = Number(st.updatedAtMs) > 0 && Date.now() - Number(st.updatedAtMs) > LEDGER_STALE_MS;
+  const staleNote = isStale ? '（超过 24 小时未更新，请按需核实或封存）' : '';
+  lines.push(`当前任务: ${st.activeTask || '（未登记）'}${staleNote}`);
   if (st.deps.length > 0) lines.push(`- 关键依赖/约束: ${st.deps.join('；')}`);
   lines.push(`- 已实证改动 (${st.changed.length}): ${st.changed.length ? st.changed.join('；') : '暂无'}`);
   lines.push(`- 已实证校验 (${st.verified.length}): ${st.verified.length ? st.verified.join('；') : '暂无'}`);
@@ -637,6 +741,7 @@ export async function runContextLedger(
   {
     action = 'snapshot',
     scope = 'default',
+    cwd = '',
     task = '',
     deps = [],
     changed = [],
@@ -648,7 +753,7 @@ export async function runContextLedger(
   { pluginDataDir = '' } = {},
 ) {
   const act = String(action || 'snapshot').toLowerCase();
-  const scopeKey = normalizeScopeKey(scope);
+  const scopeKey = normalizeScopeKey(scope, cwd);
   const ledgerFile = resolveLedgerFile(pluginDataDir);
   const root = readLedgerRootSync(ledgerFile);
   const st = root.scopes[scopeKey] ? { ...emptyScopeState(), ...root.scopes[scopeKey] } : emptyScopeState();
@@ -662,8 +767,9 @@ export async function runContextLedger(
   if (act === 'record') {
     if (typeof task === 'string' && task.trim()) st.activeTask = task.trim().slice(0, 140);
     st.deps = dedupPush(st.deps, deps, 12);
-    st.changed = dedupPush(st.changed, changed, 24);
-    st.verified = dedupPush(st.verified, verified, 16);
+    const normChanged = (Array.isArray(changed) ? changed : []).map((c) => normalizeChangedItem(c, cwd)).filter(Boolean);
+    st.changed = dedupPush(st.changed, normChanged, 24);
+    st.verified = upsertVerified(st.verified, verified, 16);
     st.unverified = dedupPush(st.unverified, unverified, 16);
     if (Array.isArray(resolveUnverified) && resolveUnverified.length > 0) {
       const drop = resolveUnverified.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
@@ -708,12 +814,12 @@ export async function runContextLedger(
  * to keep verified edits & checks recorded automatically with zero extra model turns.
  */
 export async function autoRecordLedgerEvent(
-  { pluginDataDir = '', scope = 'default', changed = [], verified = [] } = {},
+  { pluginDataDir = '', scope = '', cwd = '', changed = [], verified = [] } = {},
 ) {
   if (!pluginDataDir) return;
   if ((!changed || changed.length === 0) && (!verified || verified.length === 0)) return;
   try {
-    await runContextLedger({ action: 'record', scope, changed, verified }, { pluginDataDir });
+    await runContextLedger({ action: 'record', scope, cwd, changed, verified }, { pluginDataDir });
   } catch {
     // Non-fatal passive ledger update
   }

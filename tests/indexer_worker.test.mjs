@@ -912,3 +912,160 @@ test('CPU/RAM perf optimizations: idle scanOnce skips scan_meta writes & compute
   assert.equal(lightSnap.availableModelsFromLogs.length, 0, 'lightHudOnly skips full step_ledger model scan');
   assert.equal(lightSnap.tokenUsage.models.length, 0, 'lightHudOnly skips full step_ledger usage GROUP BY');
 });
+
+test('tokenUsage and queryRequestLogs group models by upstream model_id (fallback to requested model when absent)', async (t) => {
+  const { root, brainDir, cacheDbPath } = createWorkerFixture(t);
+  const conversationsDir = path.join(root, 'conversations');
+  fs.mkdirSync(conversationsDir, { recursive: true });
+  const paths = resolvePaths({ appDataDir: root, telemetryCacheDb: cacheDbPath, brainDir });
+  const storage = createStorage(paths);
+
+  const convId = 'conv-upstream-group';
+  const t0Sec = 1796200000;
+  writeConvLines(
+    brainDir,
+    convId,
+    [
+      JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date(t0Sec * 1000).toISOString(),
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 1000,
+        cache_read_tokens: 9000,
+        output_tokens: 500,
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date((t0Sec + 10) * 1000).toISOString(),
+        model: 'gemini-4-neon-high',
+        input_tokens: 500,
+        cache_read_tokens: 4500,
+        output_tokens: 200,
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date((t0Sec + 20) * 1000).toISOString(),
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 2000,
+        cache_read_tokens: 18000,
+        output_tokens: 400,
+      }),
+      JSON.stringify({
+        step_index: 4,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: new Date((t0Sec + 30) * 1000).toISOString(),
+        model: 'claude-opus-5-5-medium',
+        input_tokens: 300,
+        cache_read_tokens: 700,
+        output_tokens: 100,
+      }),
+    ].join('\n') + '\n',
+  );
+
+  // Conv DB records real upstream responseModel for steps 1-3 (splitting gemini-4-neon vs gemini-4-neon-control),
+  // while step 4 intentionally has no gen_metadata so it falls back to transcript model.
+  const convDb = new DatabaseSync(path.join(conversationsDir, `${convId}.db`));
+  convDb.exec(`
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
+  `);
+  convDb
+    .prepare(`INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, 15, 3, ?)`)
+    .run(1, encodeStepMetaWithGenLink(t0Sec, 0, 'resp-u-1'));
+  convDb
+    .prepare(`INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, 15, 3, ?)`)
+    .run(2, encodeStepMetaWithGenLink(t0Sec + 10, 1, 'resp-u-2'));
+  convDb
+    .prepare(`INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, 15, 3, ?)`)
+    .run(3, encodeStepMetaWithGenLink(t0Sec + 20, 2, 'resp-u-3'));
+  convDb
+    .prepare(`INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, 0)`)
+    .run(
+      0,
+      encodeGenMetadataBlob({
+        stepIndices: [1],
+        displayLabel: 'Gemini 4 Neon (XHigh)',
+        responseModel: 'gemini-4-neon',
+        responseId: 'resp-u-1',
+      }),
+    );
+  convDb
+    .prepare(`INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, 0)`)
+    .run(
+      1,
+      encodeGenMetadataBlob({
+        stepIndices: [2],
+        displayLabel: 'Gemini 4 Neon (High)',
+        responseModel: 'gemini-4-neon',
+        responseId: 'resp-u-2',
+      }),
+    );
+  convDb
+    .prepare(`INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, 0)`)
+    .run(
+      2,
+      encodeGenMetadataBlob({
+        stepIndices: [3],
+        displayLabel: 'Gemini 4 Neon (XHigh)',
+        responseModel: 'gemini-4-neon-control',
+        responseId: 'resp-u-3',
+      }),
+    );
+  convDb.close();
+
+  await scanOnce(brainDir, cacheDbPath, { conversationsDir });
+
+  const snap = await queryTelemetrySnapshot(cacheDbPath, storage, paths, {
+    convId,
+    isExplicitConvId: true,
+    scope: 'current',
+    range: '30d',
+    nowMs: (t0Sec + 60) * 1000,
+  });
+
+  const byId = new Map(snap.tokenUsage.models.map((m) => [m.model, m]));
+  assert.equal(byId.has('gemini-4-neon-xhigh'), false, 'must group by upstream model_id rather than requested effort slug');
+  assert.equal(byId.get('gemini-4-neon-control')?.totalTokens, 20400);
+  assert.equal(byId.get('gemini-4-neon')?.totalTokens, 10500 + 5200);
+  assert.equal(byId.get('claude-opus-5-5-medium')?.totalTokens, 1100);
+
+  const availIds = new Set(snap.availableModelsFromLogs.map((m) => m.id));
+  assert.equal(availIds.has('gemini-4-neon-control'), true);
+  assert.equal(availIds.has('gemini-4-neon'), true);
+  assert.equal(availIds.has('claude-opus-5-5-medium'), true);
+
+  // Request logs align dropdown, filter, and displayed model_id with upstream model_id
+  const allLogs = queryRequestLogs(cacheDbPath, {
+    scope: 'current',
+    convId,
+    range: '30d',
+    nowMs: (t0Sec + 60) * 1000,
+  });
+  const logModelIds = new Set(allLogs.models.map((m) => m.id));
+  assert.equal(logModelIds.has('gemini-4-neon-control'), true);
+  assert.equal(logModelIds.has('gemini-4-neon'), true);
+  assert.equal(logModelIds.has('claude-opus-5-5-medium'), true);
+
+  const ctrlLogs = queryRequestLogs(cacheDbPath, {
+    scope: 'current',
+    convId,
+    range: '30d',
+    model: 'gemini-4-neon-control',
+    nowMs: (t0Sec + 60) * 1000,
+  });
+  assert.equal(ctrlLogs.totalCount, 1);
+  assert.equal(ctrlLogs.items[0].stepIndex, 3);
+  assert.equal(ctrlLogs.items[0].model, 'gemini-4-neon-control');
+  assert.equal(ctrlLogs.items[0].requestedModel, 'gemini-4-neon-xhigh');
+});

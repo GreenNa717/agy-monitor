@@ -278,12 +278,15 @@ export function createSidecarLeaderLease({
   isPidAliveFn = isPidAlive,
   now = () => Date.now(),
   onLeadershipChange = null,
+  onUninstallDetected = null,
 } = {}) {
   const normalizedLs = String(lsAddress || '').trim().toLowerCase();
   const myPid = Number(pid) || process.pid;
   const myStartedAtMs = Number(startedAtMs) || now();
+  const uninstallSentinel = leaseFile ? path.join(path.dirname(leaseFile), 'uninstalling.lock') : '';
   let leading = !leaseFile;
   let stopped = false;
+  let uninstallNotified = false;
   let timer = null;
   let settleTimer = null;
   let leaseWatcher = null;
@@ -305,6 +308,18 @@ export function createSidecarLeaderLease({
   const evaluateAndClaim = ({ allowClaim = true } = {}) => {
     if (!leaseFile) return true;
     if (stopped) return false;
+    if (uninstallSentinel && fs.existsSync(uninstallSentinel)) {
+      setLeading(false);
+      if (!uninstallNotified && typeof onUninstallDetected === 'function') {
+        uninstallNotified = true;
+        try {
+          onUninstallDetected();
+        } catch {
+          // ignore callback error
+        }
+      }
+      return false;
+    }
     const currentNow = now();
     const existing = readJsonFileSyncSafe(leaseFile);
 
@@ -380,7 +395,8 @@ export function createSidecarLeaderLease({
         if (fs.existsSync(watchDir)) {
           leaseWatcher = fs.watch(watchDir, { persistent: false }, (_evt, filename) => {
             if (stopped) return;
-            if (!filename || String(filename).toLowerCase() === leaseBase) {
+            const lower = filename ? String(filename).toLowerCase() : '';
+            if (!lower || lower === leaseBase || lower === 'uninstalling.lock') {
               if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
               watchDebounceTimer = setTimeout(() => {
                 watchDebounceTimer = null;

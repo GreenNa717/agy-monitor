@@ -24,8 +24,10 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { restoreHostOpacityFallback } from './backdrop_manager.mjs';
+import { mergeBoostRulesIntoContent } from './boost_tools.mjs';
 import { restoreStockAsar } from './hud_injector.mjs';
 import { uninstallOfficialStatusLineHook } from './quota.mjs';
+import { detectWindowsHostEnv, resolveWindowsHostDirs } from './wsl_bridge.mjs';
 
 const PLUGIN_DIR_NAME = 'agy-monitor';
 
@@ -41,7 +43,13 @@ export const RUNTIME_STAGED_AND_LAUNCHER_FILES = Object.freeze([
   'hud_display.json',
   'console_viewport.json',
   'backdrop_status.json',
+  'backdrop_error.log',
   'lightbox_cmd.json',
+  'sidecar_leader.json',
+  'pet_status.json',
+  'launch_desktop_pet.vbs',
+  'host_mem_reclaim_req.json',
+  'host_mem_reclaim_ack.json',
   'agy_statusline_bridge.mjs',
   'official_statusline_quota.json',
   'launch_antigravity_cdp.vbs',
@@ -197,6 +205,8 @@ async function stopAllCompanions(paths, restoreOpacityFn) {
   const pluginDataDir = paths?.pluginDataDir || '';
   const stopped = [];
   let opacityRestored = false;
+  let wslStagingCleaned = false;
+  const hostInfo = detectWindowsHostEnv();
 
   if (process.platform === 'win32' && pluginDataDir) {
     const backdropExe = paths?.backdropExeFile || path.join(pluginDataDir, 'bin', 'agy_backdrop.exe');
@@ -209,7 +219,7 @@ async function stopAllCompanions(paths, restoreOpacityFn) {
     }
     if (typeof restoreOpacityFn === 'function') {
       const opRes = await Promise.resolve(restoreOpacityFn(paths)).catch(() => null);
-      if (opRes?.ok) {
+      if (opRes === true || opRes?.ok) {
         opacityRestored = true;
       }
     }
@@ -217,6 +227,37 @@ async function stopAllCompanions(paths, restoreOpacityFn) {
       await execFileAsync(petExe, ['--stop'], { timeout: 4000 })
         .then(() => stopped.push('desktop_pet'))
         .catch(() => {});
+    }
+  } else if (hostInfo.isWsl && hostInfo.hasWindowsHost) {
+    const dirs = await resolveWindowsHostDirs(hostInfo).catch(() => null);
+    const stagePosix = dirs?.stagingDirPosix || '';
+    if (stagePosix) {
+      const wslBackdropExe = path.join(stagePosix, 'bin', 'agy_backdrop.exe');
+      const wslPetExe = path.join(stagePosix, 'bin', 'agy_desktop_pet.exe');
+      if (fs.existsSync(wslBackdropExe)) {
+        await execFileAsync(wslBackdropExe, ['--stop'], { timeout: 4000 })
+          .then(() => stopped.push('backdrop_wsl'))
+          .catch(() => {});
+      }
+      if (typeof restoreOpacityFn === 'function') {
+        const opRes = await Promise.resolve(restoreOpacityFn(paths)).catch(() => null);
+        if (opRes === true || opRes?.ok) {
+          opacityRestored = true;
+        }
+      }
+      if (fs.existsSync(wslPetExe)) {
+        await execFileAsync(wslPetExe, ['--stop'], { timeout: 4000 })
+          .then(() => stopped.push('desktop_pet_wsl'))
+          .catch(() => {});
+      }
+      try {
+        if (fs.existsSync(stagePosix)) {
+          fs.rmSync(stagePosix, { recursive: true, force: true });
+          wslStagingCleaned = true;
+        }
+      } catch {
+        // ignore best-effort WSL staging cleanup error
+      }
     }
   } else if (process.platform === 'darwin' && pluginDataDir) {
     const petMacBin = path.join(pluginDataDir, 'bin', 'agy_desktop_pet_mac');
@@ -227,7 +268,39 @@ async function stopAllCompanions(paths, restoreOpacityFn) {
     }
   }
 
-  return { stopped, opacityRestored };
+  return { stopped, opacityRestored, wslStagingCleaned };
+}
+
+function neutralizeInstalledRulesAndHooksSync(targetDir) {
+  if (!targetDir) return;
+  const rulesPath = path.join(targetDir, 'rules', 'AGENTS.md');
+  if (fs.existsSync(rulesPath)) {
+    try {
+      const existing = fs.readFileSync(rulesPath, 'utf8');
+      const stripped = mergeBoostRulesIntoContent(existing, {});
+      if (stripped !== existing) {
+        fs.writeFileSync(rulesPath, stripped, 'utf8');
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const hooksPath = path.join(targetDir, 'hooks.json');
+  if (fs.existsSync(hooksPath)) {
+    try {
+      const doc = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+      if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+        for (const key of Object.keys(doc)) {
+          if (doc[key] && typeof doc[key] === 'object') {
+            doc[key].enabled = false;
+          }
+        }
+        fs.writeFileSync(hooksPath, `${JSON.stringify(doc, null, 2)}\n`, 'utf8');
+      }
+    } catch {
+      // ignore
+    }
+  }
 }
 
 function buildDetachedCleanupHelperSource({
@@ -237,6 +310,7 @@ function buildDetachedCleanupHelperSource({
   sidecarDataRoot,
   purgeData,
   keepPendingAsarFiles,
+  uninstallSentinel,
 }) {
   const cfg = JSON.stringify({
     parentPid: Number(parentPid) || 0,
@@ -245,19 +319,34 @@ function buildDetachedCleanupHelperSource({
     sidecarDataRoot: sidecarDataRoot || '',
     purgeData: Boolean(purgeData),
     keepPendingAsarFiles: Boolean(keepPendingAsarFiles),
+    uninstallSentinel: uninstallSentinel || '',
   });
 
   return [
+    `import { execFileSync } from 'node:child_process';`,
     `import fs from 'node:fs';`,
     `import path from 'node:path';`,
     `import { fileURLToPath } from 'node:url';`,
     `const CFG = ${cfg};`,
     `const SELF = fileURLToPath(import.meta.url);`,
-    `const KEEP_PENDING = new Set(['pending_asar_job.json', 'pending_asar_worker.pid']);`,
+    `const KEEP_PENDING = new Set(['pending_asar_job.json', 'pending_asar_worker.pid', 'backups']);`,
     `const sleep = (ms) => new Promise((r) => setTimeout(r, ms));`,
     `function isAlive(pid) {`,
     `  if (!Number.isInteger(pid) || pid <= 0) return false;`,
     `  try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; }`,
+    `}`,
+    `function terminatePluginProcessesWin(targetDir) {`,
+    `  if (process.platform !== 'win32' || !targetDir) return;`,
+    `  try {`,
+    `    const norm = path.resolve(targetDir).toLowerCase().replace(/'/g, "''");`,
+    `    const ps = [`,
+    `      "$target = '" + norm + "'",`,
+    `      "$selfPid = " + process.pid,`,
+    `      "$procs = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $selfPid -and ($_.Name -ieq 'node.exe' -or $_.Name -ieq 'cmd.exe') -and $_.CommandLine -and $_.CommandLine.ToLower().Contains($target) }",`,
+    `      "foreach ($p in $procs) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} }"`,
+    `    ].join('; ');`,
+    `    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 6000, stdio: 'ignore' });`,
+    `  } catch {}`,
     `}`,
     `async function rmRetry(p) {`,
     `  if (!p) return;`,
@@ -272,6 +361,7 @@ function buildDetachedCleanupHelperSource({
     `      }`,
     `      return;`,
     `    } catch {`,
+    `      if (i === 1 && CFG.targetDir && p === CFG.targetDir) terminatePluginProcessesWin(CFG.targetDir);`,
     `      await sleep(250);`,
     `    }`,
     `  }`,
@@ -281,8 +371,12 @@ function buildDetachedCleanupHelperSource({
     `  while (CFG.parentPid > 0 && isAlive(CFG.parentPid) && Date.now() < deadline) {`,
     `    await sleep(150);`,
     `  }`,
-    `  await sleep(200);`,
-    `  if (CFG.targetDir) await rmRetry(CFG.targetDir);`,
+    `  await sleep(250);`,
+    `  if (CFG.targetDir) {`,
+    `    terminatePluginProcessesWin(CFG.targetDir);`,
+    `    await sleep(200);`,
+    `    await rmRetry(CFG.targetDir);`,
+    `  }`,
     `  if (CFG.purgeData) {`,
     `    if (CFG.sidecarDataRoot) await rmRetry(CFG.sidecarDataRoot);`,
     `    if (CFG.pluginDataDir && fs.existsSync(CFG.pluginDataDir)) {`,
@@ -296,6 +390,7 @@ function buildDetachedCleanupHelperSource({
     `      }`,
     `    }`,
     `  }`,
+    `  if (CFG.uninstallSentinel) { try { fs.rmSync(CFG.uninstallSentinel, { force: true }); } catch {} }`,
     `  try { fs.rmSync(SELF, { force: true }); } catch {}`,
     `}`,
     `run().finally(() => process.exit(0));`,
@@ -344,6 +439,21 @@ export async function repairAndUninstallPlugin({
   const pluginDataDir = typeof paths?.pluginDataDir === 'string' && paths.pluginDataDir ? path.resolve(paths.pluginDataDir) : '';
   const sidecarDataRoot = resolveSidecarDataRoot(paths);
   const steps = [];
+
+  const targetExistsEarly = Boolean(fs.lstatSync(resolvedTargetDir, { throwIfNoEntry: false }));
+  const targetIsGitRepoEarly = !allowGitRepo && targetExistsEarly && fs.existsSync(path.join(resolvedTargetDir, '.git'));
+  const uninstallSentinel =
+    pluginDataDir && removePluginFiles && !targetIsGitRepoEarly
+      ? path.join(pluginDataDir, 'uninstalling.lock')
+      : '';
+  if (uninstallSentinel) {
+    try {
+      fs.mkdirSync(pluginDataDir, { recursive: true });
+      fs.writeFileSync(uninstallSentinel, `${JSON.stringify({ pid: process.pid, startedAtMs: Date.now() })}\n`, 'utf8');
+    } catch {
+      // non-fatal sentinel write error
+    }
+  }
 
   // Step 1: Stop live watchers & external companions + restore host window opacity
   if (typeof stopLiveServices === 'function') {
@@ -463,6 +573,9 @@ export async function repairAndUninstallPlugin({
   if (removePluginFiles && targetIsGitRepo) {
     skippedDevRepo = true;
   } else if (removePluginFiles) {
+    if (targetExists) {
+      neutralizeInstalledRulesAndHooksSync(resolvedTargetDir);
+    }
     if (shouldDeferRemoval) {
       try {
         await Promise.resolve(
@@ -473,6 +586,7 @@ export async function repairAndUninstallPlugin({
             sidecarDataRoot,
             purgeData: Boolean(purgeData),
             keepPendingAsarFiles: Boolean(asarPendingRestart),
+            uninstallSentinel,
           }),
         );
         removedPlugin = targetExists;
@@ -493,11 +607,18 @@ export async function repairAndUninstallPlugin({
           }
           if (pluginDataDir && fs.existsSync(pluginDataDir)) {
             const keepSet = asarPendingRestart
-              ? new Set(['pending_asar_job.json', 'pending_asar_worker.pid'])
+              ? new Set(['pending_asar_job.json', 'pending_asar_worker.pid', 'backups'])
               : new Set();
             if (purgeDirPreservingFilesSync(pluginDataDir, keepSet)) {
               purgedData = true;
             }
+          }
+        }
+        if (uninstallSentinel && fs.existsSync(uninstallSentinel)) {
+          try {
+            fs.rmSync(uninstallSentinel, { force: true });
+          } catch {
+            // ignore
           }
         }
       } catch (err) {

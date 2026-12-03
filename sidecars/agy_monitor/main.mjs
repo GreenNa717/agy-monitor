@@ -21,6 +21,7 @@ import {
   listKnownModels,
   syncBoostHooks,
   syncBoostRules,
+  syncMasteryHook,
 } from './backend/config_sync.mjs';
 import {
   BOOST_KEYS,
@@ -29,7 +30,7 @@ import {
   readDangerGuardStatus,
 } from './backend/boost_tools.mjs';
 import { createQuotaAutoResumeWatcher } from './backend/quota_auto_resume.mjs';
-import { readSessionHandoffStatus } from './backend/session_handoff.mjs';
+import { readSessionHandoffStatus, searchLocalSessions } from './backend/session_handoff.mjs';
 import {
   inspectProxyRuntimeStatus,
   normalizeProxyBypass,
@@ -110,6 +111,7 @@ import {
   queryBatchConvHudMetrics,
   queryRequestLogs,
   queryTelemetrySnapshot,
+  queryUsageHeatmap,
 } from './backend/telemetry.mjs';
 import { createMemoryManager } from './backend/memory_manager.mjs';
 import {
@@ -1636,6 +1638,55 @@ export function createMonitorHandlers({
     });
   });
 
+  register('GET', '/api/telemetry/heatmap', async (data = {}) => {
+    const weeks = Math.max(4, Math.min(53, Math.trunc(Number(data.weeks) || 53)));
+    const model = typeof data.model === 'string' ? data.model.trim().slice(0, 128) : '';
+    return queryUsageHeatmap(resolvedPaths.cacheDbPath, { weeks, model });
+  });
+
+  register('GET', '/api/sessions/search', async (data = {}) => {
+    const query = typeof data.q === 'string' ? data.q.trim().slice(0, 256) : typeof data.query === 'string' ? data.query.trim().slice(0, 256) : '';
+    const scope = ['all', 'commands', 'code', 'qa', 'tools'].includes(data.scope) ? data.scope : 'all';
+    const regex = data.regex === '1' || data.regex === 'true' || data.regex === true;
+    const caseSensitive = data.caseSensitive === '1' || data.caseSensitive === 'true' || data.caseSensitive === true;
+    const convId = typeof data.convId === 'string' ? data.convId.trim().slice(0, 128) : '';
+    const limit = Math.max(5, Math.min(80, Math.trunc(Number(data.limit) || 40)));
+    const maxPerConv = Math.max(1, Math.min(12, Math.trunc(Number(data.maxPerConv) || 6)));
+
+    const sessionsHub = await querySessionsHub(resolvedPaths.summariesDbPath, store, {});
+    const convMetaMap = new Map();
+    const indexSessions = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const s of arr) {
+        if (!s?.id) continue;
+        const prev = convMetaMap.get(s.id);
+        convMetaMap.set(s.id, {
+          title: s.title || prev?.title || '',
+          workspace: s.workspace || prev?.workspace || '',
+        });
+      }
+    };
+    indexSessions(sessionsHub?.allSelectable);
+    indexSessions(sessionsHub?.recent);
+    indexSessions(sessionsHub?.favorites);
+    indexSessions(sessionsHub?.unread);
+    indexSessions(sessionsHub?.active);
+
+    return searchLocalSessions({
+      appDataDir: resolvedPaths.appDataDir,
+      summariesDbPath: resolvedPaths.summariesDbPath,
+      query,
+      target: convId,
+      scope,
+      regex,
+      caseSensitive,
+      limit,
+      maxPerConv,
+      maxTotalHits: 120,
+      convMetaMap,
+    });
+  });
+
   register('GET', '/api/quota', async (data = {}) => {
     const prefs = await store.getPrefs().catch(() => ({}));
     const enabled = await isQuotaEnabledFn();
@@ -3039,6 +3090,7 @@ export function createMonitorHandlers({
   register('POST', '/api/mastery/config', async (data = {}) => {
     try {
       const updated = await store.updateMasteryConfig(data);
+      await syncMasteryHook(resolvedPaths, updated).catch(() => {});
       return {
         ok: true,
         config: sanitizePublicMasteryConfig(updated),
@@ -3648,6 +3700,20 @@ export function createMonitorHandlers({
           })
           .catch(() => {});
         await accounts?.updateAccountSettings?.({ autoSwitchEnabled: false }).catch(() => {});
+        await store.updateMasteryConfig({ enabled: false }).catch(() => {});
+        if (resolvedPaths?.pluginDataDir) {
+          const petCfgFile = path.join(resolvedPaths.pluginDataDir, 'pet_config.json');
+          if (fsSync.existsSync(petCfgFile)) {
+            try {
+              const petCfg = JSON.parse(await fs.readFile(petCfgFile, 'utf8'));
+              if (petCfg && typeof petCfg === 'object') {
+                await atomicWriteJson(petCfgFile, { ...petCfg, enabled: false });
+              }
+            } catch {
+              // ignore malformed pet_config.json
+            }
+          }
+        }
       };
 
       const restoreAsarImpl =
@@ -4215,12 +4281,16 @@ export async function startSidecarServer({
       ? path.join(paths.pluginDataDir, 'sidecar_leader.json')
       : '';
   let onLeaderTransition = null;
+  let onUninstallSentinelExit = null;
   const leaderLease = createSidecarLeaderLease({
     leaseFile,
     pid: process.pid,
     lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS || '',
     onLeadershipChange: (becameLeader) => {
       onLeaderTransition?.(becameLeader);
+    },
+    onUninstallDetected: () => {
+      onUninstallSentinelExit?.();
     },
   });
   if (leaseFile) {
@@ -4454,6 +4524,7 @@ export async function startSidecarServer({
     nativeHudWatchdogBusy = true;
     try {
       const [themes, prefs] = await Promise.all([storage.getThemes(), storage.getPrefs()]);
+      await syncBoostRules(paths, prefs.boost).catch(() => {});
       await syncBoostHooks(paths, prefs.boost).catch(() => {});
       if (getAntiBanPolicy(prefs).blockHostInject) {
         await cdpBridge.sync(themes, { antiBanBlockHostInject: true }).catch(() => {});
@@ -4591,11 +4662,28 @@ export async function startSidecarServer({
     }
   };
 
+  const uninstallSentinelPath = paths?.pluginDataDir ? path.join(paths.pluginDataDir, 'uninstalling.lock') : '';
+  const syncPlatformRulesAndHooks = async () => {
+    if (skipWorker || !leaderLease.isLeader()) return;
+    if (uninstallSentinelPath && fsSync.existsSync(uninstallSentinelPath)) return;
+    try {
+      const [prefs, masteryCfg] = await Promise.all([storage.getPrefs(), storage.getMasteryConfig()]);
+      await Promise.all([
+        syncBoostRules(paths, prefs.boost).catch(() => {}),
+        syncBoostHooks(paths, prefs.boost).catch(() => {}),
+        syncMasteryHook(paths, masteryCfg).catch(() => {}),
+      ]);
+    } catch {
+      // Non-fatal startup rules/hooks sync error
+    }
+  };
+
   onLeaderTransition = (becameLeader) => {
     if (skipWorker) return;
     if (becameLeader) {
       sharedQuotaAutoResume.start();
       void syncGeminiWarmKeeper();
+      void syncPlatformRulesAndHooks();
     } else {
       sharedQuotaAutoResume.stop();
       sharedGeminiWarmKeeper.stop();
@@ -4618,6 +4706,7 @@ export async function startSidecarServer({
   if (!skipWorker && leaderLease.isLeader()) {
     sharedQuotaAutoResume.start();
     void syncGeminiWarmKeeper();
+    void syncPlatformRulesAndHooks();
   }
 
   if (!skipWorker && startupHostEnv.hasWindowsHost) {
@@ -4705,6 +4794,13 @@ export async function startSidecarServer({
     }, 650);
     t.unref?.();
   };
+
+  if (!skipWorker && process.env.AGY_DISABLE_UNINSTALL_EXIT !== '1') {
+    onUninstallSentinelExit = () => {
+      prepareForUninstall();
+      void shutdown({ preserveHostDom: false }).finally(() => process.exit(0));
+    };
+  }
 
   if (!skipWorker && !disableLifecycleGuards && process.env.ANTIGRAVITY_LS_ADDRESS) {
     ownerLsWatchdog = createOwnerLsWatchdog({

@@ -10,7 +10,12 @@
       "command": "agy-node",
       "args": [
         "sidecars/agy_monitor/backend/boost_mcp.mjs"
-      ]
+      ],
+      "tools": {
+        "boost_batch_search": { "eager": true },
+        "boost_apply_edits": { "eager": true },
+        "boost_run_checks": { "eager": true }
+      }
     }
   }
 }

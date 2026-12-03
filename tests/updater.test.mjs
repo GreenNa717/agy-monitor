@@ -341,3 +341,94 @@ test('listOfficialReleases & applyPluginUpdate(targetVersion) support exact vers
   assert.equal(fs.readFileSync(path.join(pluginRoot, 'rules', 'AGENTS.md'), 'utf8'), '# My Custom User Rule\n');
   assert.equal(JSON.parse(fs.readFileSync(path.join(pluginDataDir, 'themes.json'), 'utf8')).activeWallpaperId, 'wp-3');
 });
+
+test('applyPluginUpdate preserves hooks.json toggles and refreshes managed Boost rules block when user_prefs.json exists', async (t) => {
+  const { root, pluginRoot, pluginDataDir, paths } = makeFakePluginEnv(t);
+
+  fs.writeFileSync(path.join(pluginRoot, 'plugin.json'), JSON.stringify({ name: 'agy-monitor', version: '1.4.1' }));
+  fs.writeFileSync(
+    path.join(pluginRoot, 'hooks.json'),
+    JSON.stringify({
+      'agy-mastery-self-summary': { enabled: false, PreInvocation: [] },
+      'agy-danger-guard': { enabled: true, PreToolUse: [] },
+      'agy-session-handoff': { enabled: true, PreInvocation: [] },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(pluginRoot, 'rules', 'AGENTS.md'),
+    '# My Personal Rule\n\n<!-- AGY-MONITOR-BOOST:START -->\nOLD STALE BOOST RULE\n<!-- AGY-MONITOR-BOOST:END -->\n',
+  );
+  fs.writeFileSync(
+    path.join(pluginDataDir, 'user_prefs.json'),
+    JSON.stringify({ boost: { contextOpt: true, batchOps: true, dangerGuard: true, sessionHandoff: true } }),
+  );
+  fs.writeFileSync(
+    path.join(pluginDataDir, 'mastery_config.json'),
+    JSON.stringify({ enabled: false, source: 'self' }),
+  );
+
+  const stageDir = path.join(root, 'stage-hooks', 'agy-monitor-main');
+  fs.mkdirSync(path.join(stageDir, 'hooks'), { recursive: true });
+  fs.mkdirSync(path.join(stageDir, 'rules'), { recursive: true });
+  fs.mkdirSync(path.join(stageDir, 'assets'), { recursive: true });
+  fs.mkdirSync(path.join(stageDir, 'sidecars', 'agy_monitor'), { recursive: true });
+  fs.writeFileSync(path.join(stageDir, 'plugin.json'), JSON.stringify({ name: 'agy-monitor', version: '1.4.2' }));
+  fs.writeFileSync(
+    path.join(stageDir, 'hooks.json'),
+    JSON.stringify({
+      'agy-mastery-self-summary': { enabled: true, PreInvocation: [] },
+      'agy-danger-guard': { enabled: false, PreToolUse: [] },
+      'agy-session-handoff': { enabled: true, PreInvocation: [] },
+    }),
+  );
+  fs.writeFileSync(path.join(stageDir, 'hooks', 'mastery_summary_hook.mjs'), '// new hook\n');
+  fs.writeFileSync(path.join(stageDir, 'rules', 'AGENTS.md'), '# Default Upstream Rule\n');
+  fs.writeFileSync(path.join(stageDir, 'sidecars', 'agy_monitor', 'sidecar.json'), '{}');
+  fs.writeFileSync(path.join(stageDir, 'sidecars', 'agy_monitor', 'main.mjs'), '// new main\n');
+  fs.writeFileSync(path.join(stageDir, 'assets', 'payload.bin'), crypto.randomBytes(18 * 1024));
+
+  const testZipPath = path.join(root, 'fake-hooks-release.zip');
+  if (process.platform === 'win32') {
+    await execFileAsync('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `Compress-Archive -Path '${stageDir.replace(/'/g, "''")}' -DestinationPath '${testZipPath.replace(/'/g, "''")}' -Force`,
+    ]);
+  } else {
+    await execFileAsync('zip', ['-rq', testZipPath, 'agy-monitor-main'], { cwd: path.join(root, 'stage-hooks') });
+  }
+  const zipBytes = fs.readFileSync(testZipPath);
+
+  const fakeFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/commits/main')) {
+      return { ok: true, status: 200, json: async () => ({ sha: 'ddddddd444444444444444444444444444444444', commit: { committer: { date: '2026-12-03T12:00:00Z' } } }) };
+    }
+    if (u.includes('/releases/latest')) {
+      return { ok: true, status: 200, json: async () => ({ tag_name: 'v1.4.2' }) };
+    }
+    if (u.includes('/zip/refs/heads/main')) {
+      return { ok: true, status: 200, arrayBuffer: async () => zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const updRes = await applyPluginUpdate(paths, {
+    fetchImpl: fakeFetch,
+    ensureBackdropFn: async () => ({ compiled: true }),
+    nowMs: 500000,
+  });
+  assert.equal(updRes.ok, true);
+
+  // Custom user rule preserved, stale Boost block upgraded to latest managed rules!
+  const nextRules = fs.readFileSync(paths.rulesFile, 'utf8');
+  assert.match(nextRules, /# My Personal Rule/);
+  assert.equal(nextRules.includes('OLD STALE BOOST RULE'), false);
+  assert.match(nextRules, /git_status\/git_log\/git_diff/);
+
+  // User hooks.json toggles preserved (dangerGuard stays true, disabled mastery stays false)!
+  const nextHooks = JSON.parse(fs.readFileSync(paths.hooksFile, 'utf8'));
+  assert.equal(nextHooks['agy-danger-guard'].enabled, true);
+  assert.equal(nextHooks['agy-mastery-self-summary'].enabled, false);
+});

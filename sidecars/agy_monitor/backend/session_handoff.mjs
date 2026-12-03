@@ -19,9 +19,11 @@ import readline from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 
 const DEFAULT_MAX_TOOL_CHARS = 450;
-const DEFAULT_MAX_CHARS = 15_000;
+const DEFAULT_MAX_CHARS = 4_200;
+const DEFAULT_MAX_BYTES = 8_600;
 const HARD_MAX_CHARS = 120_000;
-const HISTORY_OUTLINE_MAX_CHARS = 3200;
+const HARD_MAX_BYTES = 240_000;
+const HISTORY_OUTLINE_MAX_CHARS = 1_400;
 const DEFAULT_LIST_LIMIT = 15;
 const MAX_LIST_LIMIT = 40;
 
@@ -287,6 +289,65 @@ export function truncateHeadTail(raw, maxChars, label = 'chars') {
   const tailLen = maxChars - headLen;
   const omitted = text.length - headLen - tailLen;
   return `${text.slice(0, headLen).trimEnd()}\n... [已折叠 ${omitted.toLocaleString('en-US')} ${label}] ...\n${text.slice(text.length - tailLen).trimStart()}`;
+}
+
+function sliceUtf8HeadSafe(str, maxBytes) {
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  let lo = 0;
+  let hi = str.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Buffer.byteLength(str.slice(0, mid), 'utf8') <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return str.slice(0, lo);
+}
+
+function sliceUtf8TailSafe(str, maxBytes) {
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  let lo = 0;
+  let hi = str.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (Buffer.byteLength(str.slice(mid), 'utf8') <= maxBytes) hi = mid;
+    else lo = mid + 1;
+  }
+  return str.slice(lo);
+}
+
+export function truncateHeadTailUtf8(raw, maxBytes, label = 'bytes') {
+  const text = String(raw ?? '');
+  const limit = Math.floor(Number(maxBytes) || 0);
+  if (limit <= 0) return text;
+  const totalBytes = Buffer.byteLength(text, 'utf8');
+  if (totalBytes <= limit) return text;
+  if (limit < 160) return sliceUtf8HeadSafe(text, limit);
+
+  const markerProbe = `\n... [已折叠 ${totalBytes.toLocaleString('en-US')} ${label}] ...\n`;
+  const markerReserve = Buffer.byteLength(markerProbe, 'utf8') + 16;
+  const contentBudget = Math.max(64, limit - markerReserve);
+  const headBudget = Math.floor(contentBudget * 0.7);
+  const tailBudget = Math.max(32, contentBudget - headBudget);
+
+  let head = sliceUtf8HeadSafe(text, headBudget);
+  const lastNl = head.lastIndexOf('\n');
+  if (lastNl > Math.floor(head.length * 0.5)) head = head.slice(0, lastNl);
+  head = head.trimEnd();
+
+  let tail = sliceUtf8TailSafe(text, tailBudget);
+  const firstNl = tail.indexOf('\n');
+  if (firstNl !== -1 && firstNl < Math.floor(tail.length * 0.4)) tail = tail.slice(firstNl + 1);
+  tail = tail.trimStart();
+
+  const keptBytes = Buffer.byteLength(head, 'utf8') + Buffer.byteLength(tail, 'utf8');
+  const omittedBytes = Math.max(1, totalBytes - keptBytes);
+  let out = `${head}\n... [已折叠 ${omittedBytes.toLocaleString('en-US')} ${label}] ...\n${tail}`;
+  if (Buffer.byteLength(out, 'utf8') > limit) {
+    out = sliceUtf8HeadSafe(out, limit);
+  }
+  return out;
 }
 
 function cleanUserText(raw) {
@@ -1064,7 +1125,8 @@ export async function buildSessionDigest({
   target = '',
   mode = 'compact',
   maxToolChars = DEFAULT_MAX_TOOL_CHARS,
-  maxChars = DEFAULT_MAX_CHARS,
+  maxChars,
+  maxBytes,
   preTurns = 0,
   full = false,
   preserve = '',
@@ -1102,12 +1164,29 @@ export async function buildSessionDigest({
   }
 
   const useCompacted = cpIndices.length > 0 && !full;
-  const reqMax = Number(maxChars);
+  const hasExplicitMaxChars = maxChars !== undefined && maxChars !== null && maxChars !== '';
+  const hasExplicitMaxBytes = maxBytes !== undefined && maxBytes !== null && maxBytes !== '';
+  const reqMax = hasExplicitMaxChars ? Number(maxChars) : NaN;
+  const reqMaxBytes = hasExplicitMaxBytes ? Number(maxBytes) : NaN;
+
+  // Default to <= 8600 UTF-8 bytes so MCP output stays strictly inline below Antigravity's ~10KB disk-spill threshold.
+  // Respect explicit `maxChars` override when the caller intentionally requests a larger digest without setting `maxBytes`.
+  const byteCap =
+    hasExplicitMaxBytes && Number.isFinite(reqMaxBytes)
+      ? reqMaxBytes === 0
+        ? HARD_MAX_BYTES
+        : Math.min(HARD_MAX_BYTES, Math.max(1024, Math.floor(reqMaxBytes)))
+      : hasExplicitMaxChars
+        ? 0
+        : DEFAULT_MAX_BYTES;
+
   const capChars =
-    Number.isFinite(reqMax) && reqMax > 0
-      ? Math.min(HARD_MAX_CHARS, Math.max(1000, Math.floor(reqMax)))
-      : reqMax === 0
+    hasExplicitMaxChars && Number.isFinite(reqMax)
+      ? reqMax === 0
         ? HARD_MAX_CHARS
+        : Math.min(HARD_MAX_CHARS, Math.max(1000, Math.floor(reqMax)))
+      : byteCap > 0
+        ? Math.max(1000, Math.min(HARD_MAX_CHARS, Math.floor(byteCap / 2)))
         : DEFAULT_MAX_CHARS;
 
   const sections = [];
@@ -1215,10 +1294,36 @@ export async function buildSessionDigest({
     truncated = true;
   }
 
-  const outputChars = markdown.length;
-  const estTokens = estimateTokens(outputChars);
-  const reductionPct = rawBytes > 0 ? Math.max(0, Math.round((1 - outputChars / rawBytes) * 1000) / 10) : 0;
-  const header = `[跨窗接力] id=${cid.slice(0, 8)} | 原始 ${humanSize(rawBytes)} -> 清洗后 ${outputChars.toLocaleString('en-US')} 字符 (~${estTokens.toLocaleString('en-US')} tokens, 缩减 ${reductionPct}%) | 剔除作废分支 ${loaded.rewoundSteps} 步`;
+  const buildFinalText = (body) => {
+    const bodyChars = body.length;
+    const est = estimateTokens(bodyChars);
+    const red = rawBytes > 0 ? Math.max(0, Math.round((1 - bodyChars / rawBytes) * 1000) / 10) : 0;
+    const hdr = `[跨窗接力] id=${cid.slice(0, 8)} | 原始 ${humanSize(rawBytes)} -> 清洗后 ${bodyChars.toLocaleString('en-US')} 字符 (~${est.toLocaleString('en-US')} tokens, 缩减 ${red}%) | 剔除作废分支 ${loaded.rewoundSteps} 步`;
+    return {
+      hdr,
+      est,
+      red,
+      bodyChars,
+      fullText: `${hdr}\n\n${body}`,
+    };
+  };
+
+  let rendered = buildFinalText(markdown);
+  if (byteCap > 0 && Buffer.byteLength(rendered.fullText, 'utf8') > byteCap) {
+    const headerOverhead = Buffer.byteLength(`${rendered.hdr}\n\n`, 'utf8') + 16;
+    const bodyByteBudget = Math.max(256, byteCap - headerOverhead);
+    markdown = truncateHeadTailUtf8(markdown, bodyByteBudget, 'bytes (inline cap)');
+    truncated = true;
+    rendered = buildFinalText(markdown);
+    if (Buffer.byteLength(rendered.fullText, 'utf8') > byteCap) {
+      rendered.fullText = truncateHeadTailUtf8(rendered.fullText, byteCap, 'bytes (inline cap)');
+    }
+  }
+
+  const outputChars = rendered.bodyChars;
+  const outputBytes = Buffer.byteLength(rendered.fullText, 'utf8');
+  const estTokens = rendered.est;
+  const reductionPct = rendered.red;
 
   return {
     ok: true,
@@ -1231,44 +1336,236 @@ export async function buildSessionDigest({
     rewoundSteps: loaded.rewoundSteps,
     rawBytes,
     outputChars,
+    outputBytes,
     historyOutlineChars,
     estTokens,
     reductionPct,
     truncated,
-    text: `${header}\n\n${markdown}`,
+    text: rendered.fullText,
   };
 }
 
-function iterSearchableTexts(step, scope) {
-  const out = [];
-  const stype = step?.type;
-  if (stype === 'CHECKPOINT') {
-    if (scope === 'all' || scope === 'qa' || scope === 'summary') {
-      const cp = parseCheckpoint(step);
-      const txt = [cp.userRequests, cp.summary].filter(Boolean).join('\n');
-      if (txt) out.push(['CHECKPOINT', txt]);
+const FENCED_CODE_RE = /```([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*?)```/g;
+const SHELL_LANG_SET = new Set(['bash', 'sh', 'zsh', 'shell', 'powershell', 'pwsh', 'ps1', 'cmd', 'bat', 'console']);
+
+function normalizeToolBaseName(rawName) {
+  const s = String(rawName || '').trim();
+  if (!s) return '';
+  const m = s.match(
+    /(?:^|_)(boost_(?:run_checks|apply_edits|batch_search|read_delta|read_session)|run_command|edit_file|write_file|read_file)$/i,
+  );
+  return (m ? m[1] : s).toLowerCase();
+}
+
+function extractCommandEntriesFromToolCall(tc) {
+  const entries = [];
+  const rawName = String(tc?.name || '').trim();
+  const baseName = normalizeToolBaseName(rawName);
+  let args = tc?.args;
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      args = null;
     }
-  } else if (stype === 'USER_INPUT') {
-    if (scope === 'all' || scope === 'qa') {
-      const txt = cleanUserText(step.content);
-      if (txt && !isCompactCommand(txt)) out.push(['User', txt]);
+  }
+  if (!args || typeof args !== 'object') return entries;
+
+  // Unwrap call_mcp_tool({ ToolName, Arguments })
+  if (rawName === 'call_mcp_tool' && args.ToolName && args.Arguments && typeof args.Arguments === 'object') {
+    return extractCommandEntriesFromToolCall({ name: args.ToolName, args: args.Arguments });
+  }
+
+  if (baseName === 'run_command' || rawName === 'run_command') {
+    const cmd = String(args.CommandLine || args.command || '').trim();
+    if (cmd) {
+      entries.push({ role: 'Command', kind: 'command', meta: 'run_command', text: cmd, copyText: cmd });
     }
-  } else if (stype === 'PLANNER_RESPONSE') {
-    if (scope === 'all' || scope === 'qa') {
-      const c = String(step.content || '').trim();
-      if (c) out.push(['Assistant', c]);
-    }
-    if (scope === 'all' || scope === 'tools') {
-      const tcs = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-      for (const tc of tcs) {
-        if (SKIP_UI_TOOLS.has(tc?.name || '')) continue;
-        out.push([`ToolCall:${tc?.name || 'tool'}`, formatToolCall(tc, 400)]);
+  } else if (baseName === 'boost_run_checks') {
+    const list = Array.isArray(args.commands) ? args.commands : [];
+    for (const item of list) {
+      const cmd = typeof item === 'string' ? item.trim() : String(item?.command || '').trim();
+      if (cmd) {
+        entries.push({ role: 'Command', kind: 'command', meta: 'boost_run_checks', text: cmd, copyText: cmd });
       }
     }
-  } else if (stype === 'GENERIC') {
-    if (scope === 'all' || scope === 'tools') {
+  } else if (baseName === 'boost_apply_edits') {
+    const verify = typeof args.verify === 'string' ? args.verify.trim() : '';
+    if (verify) {
+      entries.push({ role: 'Command', kind: 'command', meta: 'verify', text: verify, copyText: verify });
+    }
+  }
+  return entries;
+}
+
+function extractCodeEntriesFromToolCall(tc) {
+  const entries = [];
+  const rawName = String(tc?.name || '').trim();
+  const baseName = normalizeToolBaseName(rawName);
+  let args = tc?.args;
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      args = null;
+    }
+  }
+  if (!args || typeof args !== 'object') return entries;
+
+  if (rawName === 'call_mcp_tool' && args.ToolName && args.Arguments && typeof args.Arguments === 'object') {
+    return extractCodeEntriesFromToolCall({ name: args.ToolName, args: args.Arguments });
+  }
+
+  if (baseName === 'write_file' || rawName === 'write_file') {
+    const content = String(args.Content || '').trim();
+    if (content) {
+      const fileLabel = args.Path ? path.basename(String(args.Path)) : 'write_file';
+      entries.push({ role: `Code:${fileLabel}`, kind: 'code', meta: fileLabel, text: content, copyText: content });
+    }
+  } else if (baseName === 'edit_file' || rawName === 'edit_file') {
+    const rep = String(args.Replacement || '').trim();
+    if (rep) {
+      const fileLabel = args.Path ? path.basename(String(args.Path)) : 'edit_file';
+      entries.push({ role: `Code:${fileLabel}`, kind: 'code', meta: fileLabel, text: rep, copyText: rep });
+    }
+  } else if (baseName === 'boost_apply_edits') {
+    const edits = Array.isArray(args.edits) ? args.edits : [];
+    for (const ed of edits) {
+      const fileLabel = ed?.path ? path.basename(String(ed.path)) : 'apply_edits';
+      if (typeof ed?.content === 'string' && ed.content.trim()) {
+        entries.push({ role: `Code:${fileLabel}`, kind: 'code', meta: fileLabel, text: ed.content.trim(), copyText: ed.content.trim() });
+      }
+      if (typeof ed?.replacement === 'string' && ed.replacement.trim()) {
+        entries.push({ role: `Code:${fileLabel}`, kind: 'code', meta: fileLabel, text: ed.replacement.trim(), copyText: ed.replacement.trim() });
+      }
+      if (Array.isArray(ed?.hunks)) {
+        for (const h of ed.hunks) {
+          if (typeof h?.replacement === 'string' && h.replacement.trim()) {
+            entries.push({ role: `Code:${fileLabel}`, kind: 'code', meta: fileLabel, text: h.replacement.trim(), copyText: h.replacement.trim() });
+          }
+        }
+      }
+    }
+  }
+  return entries;
+}
+
+function extractFencedCodeEntries(text, { commandsOnly = false } = {}) {
+  const entries = [];
+  if (!text || !text.includes('```')) return entries;
+  FENCED_CODE_RE.lastIndex = 0;
+  let m;
+  while ((m = FENCED_CODE_RE.exec(text)) !== null) {
+    const lang = String(m[1] || '').trim().toLowerCase();
+    const body = String(m[2] || '').trim();
+    if (!body) continue;
+    const isShell = SHELL_LANG_SET.has(lang);
+    if (commandsOnly) {
+      if (isShell) {
+        entries.push({ role: 'Command', kind: 'command', meta: lang || 'shell', text: body, copyText: body });
+      }
+    } else {
+      entries.push({
+        role: lang ? `Code:${lang}` : 'Code',
+        kind: 'code',
+        meta: lang || 'code',
+        text: body,
+        copyText: body,
+      });
+    }
+  }
+  return entries;
+}
+
+function iterSearchableEntries(step, scope) {
+  const out = [];
+  const stype = step?.type;
+  const wantAll = scope === 'all';
+  const wantCmd = scope === 'commands';
+  const wantCode = scope === 'code';
+  const wantQa = scope === 'qa';
+  const wantSummary = scope === 'summary';
+  const wantTools = scope === 'tools';
+
+  if (stype === 'CHECKPOINT') {
+    if (wantAll || wantQa || wantSummary) {
+      const cp = parseCheckpoint(step);
+      const txt = [cp.userRequests, cp.summary].filter(Boolean).join('\n');
+      if (txt) out.push({ role: 'CHECKPOINT', kind: 'dialogue', meta: 'checkpoint', text: txt, copyText: txt });
+    }
+    return out;
+  }
+
+  if (stype === 'USER_INPUT') {
+    const txt = cleanUserText(step.content);
+    if (!txt || isCompactCommand(txt)) return out;
+    if (wantCode) {
+      out.push(...extractFencedCodeEntries(txt, { commandsOnly: false }));
+    } else if (wantCmd) {
+      out.push(...extractFencedCodeEntries(txt, { commandsOnly: true }));
+    } else if (wantAll || wantQa) {
+      out.push({ role: 'User', kind: 'dialogue', meta: 'user', text: txt, copyText: txt });
+    }
+    return out;
+  }
+
+  if (stype === 'PLANNER_RESPONSE') {
+    const rawReply = String(step.content || '').replace(RE_PROGRESS_LINE, '').trim();
+    const tcs = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+
+    // Commands first (highest precision for commands / all)
+    if (wantCmd || wantAll) {
+      for (const tc of tcs) {
+        if (SKIP_UI_TOOLS.has(tc?.name || '')) continue;
+        out.push(...extractCommandEntriesFromToolCall(tc));
+      }
+      if (wantCmd && rawReply) {
+        out.push(...extractFencedCodeEntries(rawReply, { commandsOnly: true }));
+      }
+    }
+
+    // Code blocks & code-writing tool calls
+    if (wantCode) {
+      if (rawReply) out.push(...extractFencedCodeEntries(rawReply, { commandsOnly: false }));
+      for (const tc of tcs) {
+        if (SKIP_UI_TOOLS.has(tc?.name || '')) continue;
+        out.push(...extractCodeEntriesFromToolCall(tc));
+      }
+      return out;
+    }
+
+    if (wantAll || wantQa) {
+      if (rawReply) {
+        out.push({ role: 'Assistant', kind: 'dialogue', meta: 'assistant', text: rawReply, copyText: rawReply });
+      }
+    }
+
+    if (wantAll || wantTools) {
+      for (const tc of tcs) {
+        if (SKIP_UI_TOOLS.has(tc?.name || '')) continue;
+        if (wantAll) {
+          const base = normalizeToolBaseName(tc?.name);
+          if (base === 'run_command' || base === 'boost_run_checks') continue;
+        }
+        const formatted = formatToolCall(tc, 400);
+        out.push({
+          role: `ToolCall:${tc?.name || 'tool'}`,
+          kind: 'tool',
+          meta: String(tc?.name || 'tool'),
+          text: formatted,
+          copyText: formatted,
+        });
+      }
+    }
+    return out;
+  }
+
+  if (stype === 'GENERIC') {
+    if (wantAll || wantTools) {
       const cleaned = stripGenericBoilerplate(step.content);
-      if (cleaned && cleaned !== 'OK') out.push(['ToolResult', cleaned]);
+      if (cleaned && cleaned !== 'OK') {
+        out.push({ role: 'ToolResult', kind: 'tool', meta: 'tool_result', text: cleaned, copyText: cleaned });
+      }
     }
   }
   return out;
@@ -1285,6 +1582,33 @@ function makeSnippet(text, matchIndex, matchLen, ctx = 90) {
   return `${pre}${before}«${hit}»${after}${suf}`;
 }
 
+function makeMultilinePreview(text, matchIndex = 0, maxChars = 600) {
+  const raw = String(text || '').replace(/\r\n/g, '\n').trim();
+  if (raw.length <= maxChars) return raw;
+  const start = Math.max(0, matchIndex - Math.floor(maxChars * 0.35));
+  let slice = raw.slice(start, start + maxChars);
+  if (start > 0) {
+    const nl = slice.indexOf('\n');
+    if (nl > 0 && nl < 80) slice = slice.slice(nl + 1);
+    slice = `...\n${slice}`;
+  }
+  if (start + maxChars < raw.length) {
+    slice = `${slice.trimEnd()}\n...`;
+  }
+  return slice;
+}
+
+function parseStepTimestampMs(step) {
+  if (typeof step?.created_at_ms === 'number' && Number.isFinite(step.created_at_ms)) {
+    return step.created_at_ms;
+  }
+  if (typeof step?.created_at === 'string' && step.created_at) {
+    const t = Date.parse(step.created_at);
+    if (Number.isFinite(t)) return t;
+  }
+  return 0;
+}
+
 export async function searchLocalSessions({
   appDataDir,
   summariesDbPath = '',
@@ -1295,17 +1619,25 @@ export async function searchLocalSessions({
   scope = 'all',
   sinceCheckpoint = false,
   maxPerConv = 4,
+  maxTotalHits = 120,
   limit = 15,
+  convMetaMap = null,
 } = {}) {
   const q = String(query || '').trim();
-  if (!q) return { ok: false, error: 'query 不能为空' };
+  const normalizedScope = ['all', 'qa', 'summary', 'tools', 'commands', 'code'].includes(scope) ? scope : 'all';
+  const allowBrowseEmpty = normalizedScope === 'commands' || normalizedScope === 'code';
+  if (!q && !allowBrowseEmpty) {
+    return { ok: false, error: 'query 不能为空' };
+  }
 
-  let pat;
-  try {
-    const src = regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    pat = new RegExp(src, caseSensitive ? '' : 'i');
-  } catch (err) {
-    return { ok: false, error: `无效正则: ${err?.message || err}` };
+  let pat = null;
+  if (q) {
+    try {
+      const src = regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      pat = new RegExp(src, caseSensitive ? '' : 'i');
+    } catch (err) {
+      return { ok: false, error: `无效正则: ${err?.message || err}` };
+    }
   }
 
   const baseDir = resolveAppDataDir(appDataDir);
@@ -1313,19 +1645,31 @@ export async function searchLocalSessions({
   if (target && String(target).trim()) {
     const resolved = await resolveSessionTarget({ appDataDir: baseDir, summariesDbPath, target });
     if (!resolved.ok) return resolved;
-    targets = [{ id: resolved.id, title: resolved.title }];
+    const ext = convMetaMap instanceof Map ? convMetaMap.get(resolved.id) : null;
+    targets = [{ id: resolved.id, title: ext?.title || resolved.title, workspace: ext?.workspace || '' }];
   } else {
     const listed = await listLocalSessions({ appDataDir: baseDir, summariesDbPath, limit });
-    targets = listed.sessions;
+    targets = listed.sessions.map((s) => {
+      const ext = convMetaMap instanceof Map ? convMetaMap.get(s.id) : null;
+      return {
+        id: s.id,
+        title: ext?.title || s.title,
+        workspace: ext?.workspace || '',
+      };
+    });
   }
 
   const hits = [];
-  const capPerConv = Math.max(1, Math.min(12, Number(maxPerConv) || 4));
+  const capPerConv = Math.max(1, Math.min(20, Number(maxPerConv) || 4));
+  const totalCap = Math.max(10, Math.min(200, Number(maxTotalHits) || 120));
   let matchedConvs = 0;
+  let searchedConvs = 0;
 
   for (const item of targets) {
+    if (hits.length >= totalCap) break;
     const { compactPath, fullPath } = getTranscriptPaths(baseDir, item.id);
     if (!fsSync.existsSync(compactPath) && !fsSync.existsSync(fullPath)) continue;
+    searchedConvs += 1;
     let loaded;
     try {
       loaded = await loadActiveTranscript(compactPath, fullPath, { useFullDirectly: true });
@@ -1342,22 +1686,46 @@ export async function searchLocalSessions({
     }
     const startIdx = sinceCheckpoint && lastCpIdx !== -1 ? lastCpIdx : 0;
     const convHits = [];
+    const seenDedupe = new Set();
 
     for (let i = active.length - 1; i >= startIdx; i -= 1) {
-      if (convHits.length >= capPerConv) break;
+      if (convHits.length >= capPerConv || hits.length + convHits.length >= totalCap) break;
       const step = active[i];
-      for (const [role, txt] of iterSearchableTexts(step, scope)) {
-        const m = pat.exec(txt);
-        if (!m) continue;
+      const stepTs = parseStepTimestampMs(step);
+      for (const entry of iterSearchableEntries(step, normalizedScope)) {
+        let matchIndex = 0;
+        let matchLen = 0;
+        let matchText = '';
+        if (pat) {
+          const m = pat.exec(entry.text);
+          if (!m) continue;
+          matchIndex = m.index;
+          matchLen = m[0].length;
+          matchText = m[0];
+        }
+        const dedupeKey = `${entry.kind}:${entry.copyText.slice(0, 140)}`;
+        if (seenDedupe.has(dedupeKey)) continue;
+        seenDedupe.add(dedupeKey);
+
         convHits.push({
           id: item.id,
           shortId: item.id.slice(0, 8),
           title: item.title,
+          workspace: item.workspace || '',
           line: step._line || 0,
-          role,
-          snippet: makeSnippet(txt, m.index, m[0].length),
+          stepIndex: Number(step.step_index || 0),
+          createdAtMs: stepTs,
+          role: entry.role,
+          kind: entry.kind,
+          meta: entry.meta || '',
+          matchText,
+          snippet: pat
+            ? makeSnippet(entry.text, matchIndex, matchLen)
+            : entry.text.replace(/\s+/g, ' ').slice(0, 200),
+          preview: makeMultilinePreview(entry.text, matchIndex, entry.kind === 'command' ? 400 : 600),
+          copyText: entry.copyText.slice(0, 4000),
         });
-        if (convHits.length >= capPerConv) break;
+        if (convHits.length >= capPerConv || hits.length + convHits.length >= totalCap) break;
       }
     }
     if (convHits.length > 0) {
@@ -1366,7 +1734,11 @@ export async function searchLocalSessions({
     }
   }
 
-  const lines = [`跨会话搜索 "${q}"（检索 ${targets.length} 个会话，命中 ${matchedConvs} 个 / ${hits.length} 条）：`];
+  const lines = [
+    q
+      ? `跨会话搜索 "${q}"（检索 ${searchedConvs} 个会话，命中 ${matchedConvs} 个 / ${hits.length} 条）：`
+      : `最近${normalizedScope === 'commands' ? '历史命令' : '代码块'}（检索 ${searchedConvs} 个会话，共 ${hits.length} 条）：`,
+  ];
   let lastId = '';
   for (const h of hits) {
     if (h.id !== lastId) {
@@ -1380,11 +1752,12 @@ export async function searchLocalSessions({
   return {
     ok: true,
     query: q,
-    searchedConversations: targets.length,
+    scope: normalizedScope,
+    searchedConversations: searchedConvs,
     matchedConversations: matchedConvs,
     totalHits: hits.length,
     hits,
-    text: truncateHeadTail(lines.join('\n'), DEFAULT_MAX_CHARS),
+    text: truncateHeadTailUtf8(lines.join('\n'), DEFAULT_MAX_BYTES, 'bytes (inline cap)'),
   };
 }
 
@@ -1405,7 +1778,7 @@ export async function runReadSessionTool(args = {}, { paths } = {}) {
       target,
       regex: Boolean(args.regex),
       caseSensitive: Boolean(args.caseSensitive),
-      scope: ['all', 'qa', 'summary', 'tools'].includes(args.scope) ? args.scope : 'all',
+      scope: ['all', 'qa', 'summary', 'tools', 'commands', 'code'].includes(args.scope) ? args.scope : 'all',
       sinceCheckpoint: Boolean(args.sinceCheckpoint),
       limit: args.limit,
     });
@@ -1426,6 +1799,7 @@ export async function runReadSessionTool(args = {}, { paths } = {}) {
     mode: args.mode === 'qa' ? 'qa' : 'compact',
     maxToolChars: args.maxToolChars,
     maxChars: args.maxChars,
+    maxBytes: args.maxBytes,
     preTurns: args.preTurns,
     full: Boolean(args.full),
     preserve: args.preserve,

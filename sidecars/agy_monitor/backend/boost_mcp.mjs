@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { isSameEntrypoint, resolvePaths } from './paths.mjs';
 import {
   autoRecordLedgerEvent,
@@ -33,26 +34,115 @@ function isPlainObject(v) {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function isAbsolutePathInput(p) {
+  if (typeof p !== 'string') return false;
+  const s = p.trim();
+  if (!s) return false;
+  return path.isAbsolute(s) || /^[a-zA-Z]:[\\/]/.test(s);
+}
+
+function validateExplicitCwd(toolName, args) {
+  const rawCwd = typeof args?.cwd === 'string' ? args.cwd.trim() : '';
+  if (rawCwd) {
+    if (!isAbsolutePathInput(rawCwd)) {
+      return `cwd 必须是绝对路径（收到 "${rawCwd}"）：全局 MCP 的相对 cwd 会落入插件安装目录，请传入目标工作区绝对路径。`;
+    }
+    return '';
+  }
+
+  if (toolName === 'boost_run_checks') {
+    return '缺少 cwd：全局 MCP 不会自动继承当前会话工作区，请显式传入目标工作区的绝对路径 cwd。';
+  }
+
+  if (toolName === 'boost_read_delta') {
+    const p = typeof args?.path === 'string' ? args.path.trim() : '';
+    if (!isAbsolutePathInput(p)) {
+      return '缺少 cwd：使用相对 path 调用 boost_read_delta 时必须显式传入目标工作区绝对路径 cwd（或直接传绝对 path）。';
+    }
+    return '';
+  }
+
+  if (toolName === 'boost_apply_edits') {
+    if (typeof args?.verify === 'string' && args.verify.trim()) {
+      return '缺少 cwd：传入 verify 命令时必须显式指定目标工作区绝对路径 cwd。';
+    }
+    const edits = Array.isArray(args?.edits) ? args.edits : [];
+    const hasRelative = edits.some((e) => !isAbsolutePathInput(e?.path));
+    if (edits.length > 0 && hasRelative) {
+      return '缺少 cwd：为防止相对路径误改插件安装目录，请显式传入目标工作区绝对路径 cwd（或为每个 edit 提供绝对 path）。';
+    }
+    return '';
+  }
+
+  if (toolName === 'boost_batch_search') {
+    const queries = Array.isArray(args?.queries) ? args.queries : [];
+    const hasRelative = queries.some((q) => {
+      const type = String(q?.type || 'text').toLowerCase();
+      if (type === 'outline') {
+        const target = typeof q?.path === 'string' && q.path.trim() ? q.path : q?.pattern;
+        return !isAbsolutePathInput(target);
+      }
+      return !isAbsolutePathInput(q?.path);
+    });
+    if (queries.length > 0 && hasRelative) {
+      return '缺少 cwd：全局 MCP 不会自动继承当前会话工作区，请显式传入目标工作区绝对路径 cwd（或在每条 query 中提供绝对 path）。';
+    }
+    return '';
+  }
+
+  return '';
+}
+
+function resolveFallbackCwdFromAbsolutePaths(args, kind) {
+  if (typeof args?.cwd === 'string' && args.cwd.trim()) return args.cwd.trim();
+  if (kind === 'search' && Array.isArray(args?.queries)) {
+    for (const q of args.queries) {
+      const cand = typeof q?.path === 'string' && q.path.trim() ? q.path.trim() : String(q?.pattern || '').trim();
+      if (isAbsolutePathInput(cand)) {
+        try {
+          const st = fs.statSync(cand);
+          return st.isDirectory() ? cand : path.dirname(cand);
+        } catch {
+          return path.dirname(cand);
+        }
+      }
+    }
+  } else if (kind === 'edits' && Array.isArray(args?.edits)) {
+    for (const e of args.edits) {
+      const cand = typeof e?.path === 'string' ? e.path.trim() : '';
+      if (isAbsolutePathInput(cand)) return path.dirname(cand);
+    }
+  } else if (kind === 'delta' && isAbsolutePathInput(args?.path)) {
+    return path.dirname(String(args.path).trim());
+  }
+  return '';
+}
+
 const TOOL_SPECS = [
   {
     feature: 'batchOps',
     definition: {
       name: 'boost_batch_search',
-      description: 'Run up to 20 concurrent text, regex, glob, fuzzy, outline (file symbols + line numbers), or read-only git searches in one call.',
+      description: 'Run up to 20 concurrent text, regex, glob, fuzzy, outline (file symbols + line numbers), or read-only git (git / git_status / git_log / git_diff / git_branch) searches in one call.',
       inputSchema: {
         type: 'object',
         properties: {
-          cwd: { type: 'string', description: 'Base working directory (optional)' },
+          cwd: { type: 'string', description: 'Absolute workspace root directory (required unless every query specifies an absolute path)' },
           queries: {
             type: 'array',
             description: 'List of search queries (max 20)',
             items: {
               type: 'object',
               properties: {
-                type: { type: 'string', enum: ['text', 'regex', 'glob', 'fuzzy', 'outline', 'git'] },
+                type: {
+                  type: 'string',
+                  enum: ['text', 'regex', 'glob', 'fuzzy', 'outline', 'git', 'git_status', 'git_log', 'git_diff', 'git_branch', 'git_show'],
+                },
                 pattern: { type: 'string' },
                 path: { type: 'string' },
                 glob: { type: 'string' },
+                gitArgs: { type: 'string', description: 'Optional alias of pattern for git / git_* queries' },
+                limit: { type: 'integer' },
                 caseSensitive: { type: 'boolean' },
                 outputMode: { type: 'string', enum: ['content', 'files_with_matches'] },
                 maxResults: { type: 'integer' },
@@ -64,10 +154,14 @@ const TOOL_SPECS = [
       },
     },
     async handler(args, boost, ctx) {
+      const cwdErr = validateExplicitCwd('boost_batch_search', args);
+      if (cwdErr) return { ok: false, error: cwdErr };
       const smartDistill = boost?.contextOpt === true;
       const cacheDir = ctx?.paths?.pluginDataDir ? path.join(ctx.paths.pluginDataDir, 'check_logs_cache') : '';
+      const effectiveCwd = resolveFallbackCwdFromAbsolutePaths(args, 'search');
       return runBatchSearch({
         ...args,
+        cwd: effectiveCwd,
         compact: smartDistill,
         smartDistill,
         cacheDir,
@@ -82,9 +176,9 @@ const TOOL_SPECS = [
       inputSchema: {
         type: 'object',
         properties: {
-          cwd: { type: 'string' },
+          cwd: { type: 'string', description: 'Absolute workspace root directory (required when using relative paths or verify)' },
           dryRun: { type: 'boolean' },
-          verify: { type: 'string', description: 'Optional build/test command run after applying edits' },
+          verify: { type: 'string', description: 'Optional build/test command run after applying edits (requires cwd)' },
           edits: {
             type: 'array',
             items: {
@@ -93,6 +187,11 @@ const TOOL_SPECS = [
                 path: { type: 'string' },
                 create: { type: 'boolean' },
                 content: { type: 'string' },
+                target: { type: 'string', description: 'Optional flat single-hunk target (shorthand for hunks: [{ target, replacement }])' },
+                replacement: { type: 'string', description: 'Optional flat single-hunk replacement' },
+                startLine: { type: 'integer', description: 'Optional 1-based start line for flat single-hunk edit' },
+                endLine: { type: 'integer', description: 'Optional 1-based end line for flat single-hunk edit' },
+                replaceAll: { type: 'boolean' },
                 hunks: {
                   type: 'array',
                   items: {
@@ -116,10 +215,33 @@ const TOOL_SPECS = [
       },
     },
     async handler(args, boost, ctx) {
-      const res = await runApplyEdits(args);
-      if (boost?.contextOpt && res?.ok && !args?.dryRun && Array.isArray(args?.edits)) {
-        const changed = args.edits.map((e) => String(e?.path || '').trim()).filter(Boolean);
-        await autoRecordLedgerEvent({ pluginDataDir: ctx?.paths?.pluginDataDir, changed });
+      const cwdErr = validateExplicitCwd('boost_apply_edits', args);
+      if (cwdErr) return { ok: false, error: cwdErr };
+      const smartFilter = boost?.contextOpt === true;
+      const cacheDir = ctx?.paths?.pluginDataDir ? path.join(ctx.paths.pluginDataDir, 'check_logs_cache') : '';
+      const effectiveCwd = resolveFallbackCwdFromAbsolutePaths(args, 'edits');
+      const res = await runApplyEdits({
+        ...args,
+        cwd: effectiveCwd,
+        compact: smartFilter,
+        smartFilter,
+        cacheDir,
+      });
+      if (smartFilter && !args?.dryRun && (res?.filesModified > 0 || res?.verifyOutcome)) {
+        const changed = Array.isArray(res?.modifiedPaths)
+          ? res.modifiedPaths
+          : Array.isArray(args?.edits)
+            ? args.edits.map((e) => String(e?.path || '').trim()).filter(Boolean)
+            : [];
+        const verified = res?.verifyOutcome
+          ? [`${res.verifyOutcome.command} -> ${res.verifyOutcome.ok ? 'PASS' : `FAIL(exit ${res.verifyOutcome.exitCode})`}`]
+          : [];
+        await autoRecordLedgerEvent({
+          pluginDataDir: ctx?.paths?.pluginDataDir,
+          cwd: effectiveCwd || args?.cwd || '',
+          changed,
+          verified,
+        });
       }
       return res;
     },
@@ -133,7 +255,7 @@ const TOOL_SPECS = [
       inputSchema: {
         type: 'object',
         properties: {
-          cwd: { type: 'string' },
+          cwd: { type: 'string', description: 'Absolute workspace root directory (required)' },
           concurrency: { type: 'integer' },
           timeoutSec: { type: 'integer' },
           commands: {
@@ -153,16 +275,22 @@ const TOOL_SPECS = [
             },
           },
         },
-        required: ['commands'],
+        required: ['commands', 'cwd'],
       },
     },
     async handler(args, boost, ctx) {
+      const cwdErr = validateExplicitCwd('boost_run_checks', args);
+      if (cwdErr) return { ok: false, error: cwdErr };
       const smartFilter = boost?.contextOpt === true;
       const cacheDir = ctx?.paths?.pluginDataDir ? path.join(ctx.paths.pluginDataDir, 'check_logs_cache') : '';
       const res = await runChecks({ ...args, compact: true, smartFilter, cacheDir });
       if (smartFilter && Array.isArray(res?.outcomes)) {
         const verified = res.outcomes.map((o) => `${o.command} -> ${o.ok ? 'PASS' : `FAIL(exit ${o.exitCode})`}`);
-        await autoRecordLedgerEvent({ pluginDataDir: ctx?.paths?.pluginDataDir, verified });
+        await autoRecordLedgerEvent({
+          pluginDataDir: ctx?.paths?.pluginDataDir,
+          cwd: args?.cwd || '',
+          verified,
+        });
       }
       return res;
     },
@@ -176,8 +304,8 @@ const TOOL_SPECS = [
       inputSchema: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Local file path to read' },
-          cwd: { type: 'string', description: 'Optional base working directory' },
+          path: { type: 'string', description: 'Local file path to read (absolute, or relative with cwd)' },
+          cwd: { type: 'string', description: 'Absolute base working directory (required when path is relative)' },
           startLine: { type: 'integer', description: '1-based start line (default 1)' },
           endLine: { type: 'integer', description: '1-based end line (optional)' },
           maxLines: { type: 'integer', description: 'Max lines per read (20-800, default 400)' },
@@ -187,7 +315,10 @@ const TOOL_SPECS = [
       },
     },
     async handler(args) {
-      return runReadDelta(args);
+      const cwdErr = validateExplicitCwd('boost_read_delta', args);
+      if (cwdErr) return { ok: false, error: cwdErr };
+      const effectiveCwd = resolveFallbackCwdFromAbsolutePaths(args, 'delta');
+      return runReadDelta({ ...args, cwd: effectiveCwd });
     },
   },
   {
@@ -200,7 +331,8 @@ const TOOL_SPECS = [
         type: 'object',
         properties: {
           action: { type: 'string', enum: ['snapshot', 'record', 'seal_task', 'clear'] },
-          scope: { type: 'string', description: 'Optional workspace/conversation key (default "default")' },
+          scope: { type: 'string', description: 'Optional workspace/conversation key (auto-derived from cwd when omitted)' },
+          cwd: { type: 'string', description: 'Workspace directory used to isolate ledger scope per repository' },
           task: { type: 'string', description: 'Current task description' },
           deps: { type: 'array', items: { type: 'string' }, description: 'Key dependent files or user constraints' },
           changed: { type: 'array', items: { type: 'string' }, description: 'Verified edited files/lines' },
@@ -319,9 +451,13 @@ const TOOL_SPECS = [
             type: 'integer',
             description: 'Max chars per tool argument/result before head-tail folding (default 450, >=1000 also includes read_file bodies, 0 = unlimited).',
           },
+          maxBytes: {
+            type: 'integer',
+            description: 'Total UTF-8 byte budget cap (default 8600 bytes to stay inline below Antigravity ~10KB disk-spill threshold, max 240000).',
+          },
           maxChars: {
             type: 'integer',
-            description: 'Total output character budget cap (default 15000 to stay inline without disk spill, max 120000).',
+            description: 'Optional explicit character cap override (when omitted, output stays within default 8600 UTF-8 bytes; max 120000).',
           },
           preTurns: {
             type: 'integer',
@@ -341,8 +477,8 @@ const TOOL_SPECS = [
           },
           scope: {
             type: 'string',
-            enum: ['all', 'qa', 'summary', 'tools'],
-            description: 'Search scope when query is set (default all, excluding thinking).',
+            enum: ['all', 'qa', 'summary', 'tools', 'commands', 'code'],
+            description: 'Search scope when query is set (default all, excluding thinking; supports commands & code blocks).',
           },
           sinceCheckpoint: {
             type: 'boolean',
@@ -557,22 +693,69 @@ async function runStdioServer() {
   };
 
   let pollTicks = 0;
+  let inFlightCalls = 0;
+  let pendingSelfReload = false;
+  const selfDir = path.dirname(fileURLToPath(import.meta.url));
+  const watchedModuleFiles = [
+    path.join(selfDir, 'boost_mcp.mjs'),
+    path.join(selfDir, 'boost_tools.mjs'),
+    path.join(selfDir, 'context_opt.mjs'),
+    path.join(selfDir, 'session_handoff.mjs'),
+    path.join(selfDir, 'paths.mjs'),
+  ];
+  const initialMtimes = new Map();
+  for (const fp of watchedModuleFiles) {
+    try {
+      initialMtimes.set(fp, fs.statSync(fp).mtimeMs);
+    } catch {
+      // ignore
+    }
+  }
+  const uninstallSentinel = paths?.pluginDataDir ? path.join(paths.pluginDataDir, 'uninstalling.lock') : '';
+
+  const checkCodeReloadOrUninstall = () => {
+    if (closed || process.env.AGY_DISABLE_MCP_SELF_RELOAD === '1') return;
+    if (uninstallSentinel && fs.existsSync(uninstallSentinel)) {
+      pendingSelfReload = true;
+    } else if (!pendingSelfReload) {
+      for (const [fp, baseMtime] of initialMtimes.entries()) {
+        try {
+          const cur = fs.statSync(fp).mtimeMs;
+          if (cur > baseMtime + 50) {
+            pendingSelfReload = true;
+            break;
+          }
+        } catch {
+          // file removed during uninstall
+          pendingSelfReload = true;
+          break;
+        }
+      }
+    }
+    if (pendingSelfReload && inFlightCalls === 0) {
+      cleanupWatchers();
+      process.exit(0);
+    }
+  };
+
   const startWatching = () => {
     if (closed || initialized) return;
     initialized = true;
     lastToolKey = computeActiveToolKey(readBoostConfigSync(paths.userPrefsFile));
     tryAttachWatcher();
     // Lightweight unref'd fallback poll: every 1.5s only while watcher is missing (e.g. dir not yet created);
-    // once fs.watch is active, only run a stat-cached safety check every 10.5s (7 ticks).
+    // once fs.watch is active, only run a stat-cached safety check every 4.5s (3 ticks).
     pollTimer = setInterval(() => {
       pollTicks += 1;
       if (!watcher) {
         tryAttachWatcher();
         notifyIfBoostChanged();
+        checkCodeReloadOrUninstall();
         return;
       }
       if (pollTicks % 3 === 0) {
         notifyIfBoostChanged();
+        checkCodeReloadOrUninstall();
       }
     }, 1500);
     pollTimer.unref?.();
@@ -599,7 +782,13 @@ async function runStdioServer() {
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })}\n`);
       return;
     }
-    const resp = await dispatch(parsed);
+    inFlightCalls += 1;
+    let resp = null;
+    try {
+      resp = await dispatch(parsed);
+    } finally {
+      inFlightCalls = Math.max(0, inFlightCalls - 1);
+    }
     if (resp) {
       process.stdout.write(`${JSON.stringify(resp)}\n`);
     }
@@ -608,6 +797,7 @@ async function runStdioServer() {
     } else if (parsed?.method === 'tools/list') {
       lastToolKey = computeActiveToolKey(readBoostConfigSync(paths.userPrefsFile));
     }
+    checkCodeReloadOrUninstall();
   });
 }
 

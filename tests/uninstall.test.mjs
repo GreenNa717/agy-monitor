@@ -7,6 +7,7 @@ import path from 'node:path';
 import { resolvePaths } from '../sidecars/agy_monitor/backend/paths.mjs';
 import { createStorage } from '../sidecars/agy_monitor/backend/storage.mjs';
 import { createMonitorHandlers } from '../sidecars/agy_monitor/main.mjs';
+import { createSidecarLeaderLease } from '../sidecars/agy_monitor/backend/sidecar_lifecycle.mjs';
 import {
   repairAndUninstallPlugin,
   RUNTIME_STAGED_AND_LAUNCHER_FILES,
@@ -227,4 +228,82 @@ test('POST /api/plugin/uninstall enforces confirm=true, resets stored switches, 
   assert.equal(themesAfter.hudInjectionMode, 'uia');
   assert.equal(themesAfter.backdropEnabled, false);
   assert.equal(themesAfter.hudEnabled, false);
+});
+
+test('uninstall hardening: uninstalling.lock blocks sibling leader takeover, neutralizes hooks/rules, honors boolean opacity, and preserves backups on deferred restore', async (t) => {
+  const { root, paths, installedPluginDir } = makeTempEnv('agy-uninstall-hardening-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  // Seed rules/AGENTS.md with Boost block, hooks.json with enabled hooks, pet_config, mastery_config, and backups/
+  fs.mkdirSync(path.join(installedPluginDir, 'rules'), { recursive: true });
+  fs.writeFileSync(
+    path.join(installedPluginDir, 'rules', 'AGENTS.md'),
+    '# My Custom\n<!-- AGY-MONITOR-BOOST:START -->\nboost rule\n<!-- AGY-MONITOR-BOOST:END -->\n',
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(installedPluginDir, 'hooks.json'),
+    JSON.stringify({ 'agy-danger-guard': { enabled: true }, 'agy-session-handoff': { enabled: true } }, null, 2),
+    'utf8',
+  );
+  const backupsDir = path.join(paths.pluginDataDir, 'backups');
+  fs.mkdirSync(backupsDir, { recursive: true });
+  fs.writeFileSync(path.join(backupsDir, 'app.asar.bak'), 'stock-asar', 'utf8');
+  fs.writeFileSync(path.join(paths.pluginDataDir, 'pending_asar_job.json'), '{"action":"restore"}\n', 'utf8');
+  fs.writeFileSync(path.join(paths.pluginDataDir, 'pet_config.json'), '{"enabled":true}\n', 'utf8');
+
+  // 1. Deferred uninstall writes uninstalling.lock, neutralizes rules/AGENTS.md & hooks.json, and handles boolean true opacity
+  let spawnedOpts = null;
+  const deferRes = await repairAndUninstallPlugin({
+    paths,
+    deferSelfRemoval: true,
+    purgeData: false,
+    restoreAsarFn: async () => ({ ok: true, diskWritten: false, queuedForExit: true, pendingRestart: true }),
+    restoreOpacityFn: async () => true,
+    spawnCleanupHelperFn: async (opts) => {
+      spawnedOpts = opts;
+      return { helperPath: 'mock.mjs', pid: 1 };
+    },
+  });
+  assert.equal(deferRes.ok, true);
+  if (process.platform === 'win32') {
+    assert.equal(deferRes.opacityRestored, true, 'boolean true from restoreHostOpacityFallback must set opacityRestored=true');
+  }
+  const sentinelPath = path.join(paths.pluginDataDir, 'uninstalling.lock');
+  assert.equal(fs.existsSync(sentinelPath), true);
+  assert.equal(spawnedOpts?.uninstallSentinel, sentinelPath);
+
+  // Neutralized rules & hooks inside installedPluginDir
+  const rulesAfter = fs.readFileSync(path.join(installedPluginDir, 'rules', 'AGENTS.md'), 'utf8');
+  assert.equal(rulesAfter.includes('AGY-MONITOR-BOOST:START'), false);
+  assert.match(rulesAfter, /# My Custom/);
+  const hooksAfter = JSON.parse(fs.readFileSync(path.join(installedPluginDir, 'hooks.json'), 'utf8'));
+  assert.equal(hooksAfter['agy-danger-guard'].enabled, false);
+  assert.equal(hooksAfter['agy-session-handoff'].enabled, false);
+
+  // 2. Sibling sidecar leader lease refuses takeover & fires onUninstallDetected when uninstalling.lock exists
+  let uninstallDetected = false;
+  const lease = createSidecarLeaderLease({
+    leaseFile: path.join(paths.pluginDataDir, 'sidecar_leader.json'),
+    pid: process.pid + 999,
+    onUninstallDetected: () => {
+      uninstallDetected = true;
+    },
+  });
+  const claimed = lease.start();
+  lease.stop();
+  assert.equal(claimed, false);
+  assert.equal(uninstallDetected, true);
+
+  // 3. Immediate purge with pending asar restore preserves backups/ directory
+  const purgeRes = await repairAndUninstallPlugin({
+    paths,
+    deferSelfRemoval: false,
+    purgeData: true,
+    restoreAsarFn: async () => ({ ok: true, diskWritten: false, queuedForExit: true, pendingRestart: true }),
+    restoreOpacityFn: async () => true,
+  });
+  assert.equal(purgeRes.ok, true);
+  assert.equal(fs.existsSync(path.join(backupsDir, 'app.asar.bak')), true, 'backups/ must be preserved during pending asar restore');
+  assert.equal(fs.existsSync(path.join(paths.pluginDataDir, 'pet_config.json')), false);
 });

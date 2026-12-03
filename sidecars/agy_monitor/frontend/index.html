@@ -76,6 +76,20 @@
               <span class="subnav-update-label" id="updateStatusLabel" data-i18n="nav.updateCheck">检查更新</span>
             </button>
             <button
+              class="subnav-changelog-btn subnav-search-btn"
+              id="globalSearchBtn"
+              type="button"
+              title="全会话全文搜索（命令 / 代码块 / 对话） · Ctrl+K"
+              aria-label="全会话全文搜索（命令 / 代码块 / 对话）"
+              data-i18n-title="search.triggerTitle"
+              data-i18n-aria="search.triggerTitle"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" stroke-width="1.4"/>
+                <path d="m10.7 10.7 3 3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <button
               class="subnav-changelog-btn"
               id="changelogBtn"
               type="button"
@@ -212,6 +226,21 @@
                             <path d="M2.5 4h11M2.5 8h11M2.5 12h7.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
                           </svg>
                           <span data-i18n="usage.requestsBtn">请求记录</span>
+                        </button>
+                        <button
+                          class="token-requests-btn token-heatmap-btn"
+                          id="tokenHeatmapBtn"
+                          type="button"
+                          title="查看近 53 周每日 Token 与活跃度热力图"
+                          data-i18n-title="usage.heatmapTitle"
+                        >
+                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                            <rect x="2" y="2" width="5" height="5" rx="1.2" fill="currentColor" opacity="0.38"/>
+                            <rect x="9" y="2" width="5" height="5" rx="1.2" fill="currentColor" opacity="0.72"/>
+                            <rect x="2" y="9" width="5" height="5" rx="1.2" fill="currentColor" opacity="0.72"/>
+                            <rect x="9" y="9" width="5" height="5" rx="1.2" fill="currentColor"/>
+                          </svg>
+                          <span data-i18n="usage.heatmapBtn">热力图</span>
                         </button>
                       </div>
                       <div class="token-total-meta">
@@ -1372,7 +1401,7 @@
                 <div class="other-about-brand-copy">
                   <div class="other-about-title-row">
                     <span class="other-about-name">AGY Console</span>
-                    <span class="other-about-ver" id="otherAboutVersion">v1.4.2</span>
+                    <span class="other-about-ver" id="otherAboutVersion">v1.4.3</span>
                     <span class="other-status-pill is-on" id="otherAboutStatusBadge" data-i18n="other.aboutLatest">已是最新</span>
                   </div>
                   <span class="other-about-tagline" data-i18n="other.aboutTagline">极简、低开销的 Antigravity 全能遥测、多账号、美化与性能增强控制台</span>
@@ -1861,6 +1890,147 @@
             <span class="req-page-info" id="reqPageInfo">0 / 0</span>
             <button class="req-page-btn" id="reqNextPageBtn" type="button" disabled data-i18n="usage.reqNextPage">下一页</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗一点六：53 周 Token 与活跃度热力图 -->
+    <div class="modal-overlay req-modal-overlay hm-modal-overlay" id="tokenHeatmapModal" hidden role="dialog" aria-modal="true" aria-labelledby="tokenHeatmapTitle">
+      <div class="modal-backdrop" id="hmModalBackdrop" data-hm-modal-close></div>
+      <div class="modal-dialog req-modal-dialog hm-modal-dialog">
+        <div class="modal-header req-modal-header">
+          <div class="req-modal-title-group">
+            <h3 class="modal-title" id="tokenHeatmapTitle" data-i18n="usage.heatmapModalTitle">53 周 Token 与活跃度热力图</h3>
+            <span class="req-scope-badge" id="hmRangeBadge"></span>
+          </div>
+          <div class="req-modal-head-actions">
+            <button
+              class="req-icon-btn"
+              id="hmModalRefreshBtn"
+              type="button"
+              title="刷新热力图"
+              aria-label="刷新热力图"
+              data-i18n-title="usage.heatmapRefresh"
+              data-i18n-aria="usage.heatmapRefresh"
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M13.3 8a5.3 5.3 0 1 1-1.45-3.65M13.3 2.8v2.7h-2.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <button class="modal-close-btn" id="hmModalCloseBtn" type="button" data-hm-modal-close aria-label="关闭" data-i18n-aria="common.close">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="req-toolbar hm-toolbar">
+          <div class="req-filter-bar">
+            <div class="filter-tab-group" role="tablist" aria-label="热力图指标">
+              <button class="filter-tab is-active" type="button" role="tab" aria-selected="true" data-hm-metric="tokens" data-i18n="usage.heatmapMetricTokens">按 Token</button>
+              <button class="filter-tab" type="button" role="tab" aria-selected="false" data-hm-metric="calls" data-i18n="usage.heatmapMetricCalls">按请求数</button>
+            </div>
+            <select class="req-model-select" id="hmModelFilter" aria-label="按模型筛选热力图">
+              <option value="" data-i18n="usage.reqAllModels">全部模型</option>
+            </select>
+          </div>
+          <div class="req-summary-bar" id="hmSummaryBar"></div>
+        </div>
+
+        <div class="hm-body">
+          <div class="hm-grid-card">
+            <div class="hm-grid-scroll" id="hmGridScroll">
+              <div class="hm-matrix-wrap">
+                <div class="hm-month-row" id="hmMonthRow" aria-hidden="true"></div>
+                <div class="hm-matrix-main">
+                  <div class="hm-dow-col" aria-hidden="true">
+                    <span></span>
+                    <span data-i18n="usage.heatmapMon">一</span>
+                    <span></span>
+                    <span data-i18n="usage.heatmapWed">三</span>
+                    <span></span>
+                    <span data-i18n="usage.heatmapFri">五</span>
+                    <span></span>
+                  </div>
+                  <div class="hm-cells-grid" id="hmCellsGrid" role="grid" aria-label="53 周每日用量热力图"></div>
+                </div>
+              </div>
+            </div>
+            <div class="hm-legend-row">
+              <span class="hm-peak-note" id="hmPeakNote"></span>
+              <div class="hm-legend-scale" aria-hidden="true">
+                <span data-i18n="usage.heatmapLess">少</span>
+                <span class="hm-cell hm-lv-0"></span>
+                <span class="hm-cell hm-lv-1"></span>
+                <span class="hm-cell hm-lv-2"></span>
+                <span class="hm-cell hm-lv-3"></span>
+                <span class="hm-cell hm-lv-4"></span>
+                <span data-i18n="usage.heatmapMore">多</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="hm-day-detail" id="hmDayDetail"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗一点七：全会话全文搜索（命令 / 代码块 / 对话） -->
+    <div class="modal-overlay req-modal-overlay ss-modal-overlay" id="sessionSearchModal" hidden role="dialog" aria-modal="true" aria-labelledby="sessionSearchTitle">
+      <div class="modal-backdrop" id="ssModalBackdrop" data-ss-modal-close></div>
+      <div class="modal-dialog req-modal-dialog ss-modal-dialog">
+        <div class="modal-header req-modal-header">
+          <div class="req-modal-title-group">
+            <h3 class="modal-title" id="sessionSearchTitle" data-i18n="search.modalTitle">全会话全文搜索</h3>
+            <span class="req-scope-badge" id="ssShortcutBadge">Ctrl+K</span>
+          </div>
+          <div class="req-modal-head-actions">
+            <button class="modal-close-btn" id="ssModalCloseBtn" type="button" data-ss-modal-close aria-label="关闭" data-i18n-aria="common.close">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="ss-toolbar">
+          <div class="ss-input-row">
+            <svg class="ss-input-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" stroke-width="1.4"/>
+              <path d="m10.7 10.7 3 3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+            </svg>
+            <input
+              class="ss-search-input"
+              id="ssQueryInput"
+              type="search"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="搜索任意历史命令、代码块或对话内容…"
+              data-i18n-placeholder="search.placeholder"
+            />
+            <button class="ss-opt-btn" id="ssCaseBtn" type="button" aria-pressed="false" title="区分大小写" data-i18n-title="search.caseSensitive">Aa</button>
+            <button class="ss-opt-btn" id="ssRegexBtn" type="button" aria-pressed="false" title="正则表达式" data-i18n-title="search.regex">.*</button>
+            <button class="ss-submit-btn" id="ssSearchSubmitBtn" type="button" data-i18n="search.searchBtn">搜索</button>
+          </div>
+
+          <div class="ss-filter-row">
+            <div class="filter-tab-group" role="tablist" aria-label="检索类别">
+              <button class="filter-tab is-active" type="button" role="tab" aria-selected="true" data-ss-scope="all" data-i18n="search.scopeAll">全部</button>
+              <button class="filter-tab" type="button" role="tab" aria-selected="false" data-ss-scope="commands" data-i18n="search.scopeCommands">历史命令</button>
+              <button class="filter-tab" type="button" role="tab" aria-selected="false" data-ss-scope="code" data-i18n="search.scopeCode">代码块</button>
+              <button class="filter-tab" type="button" role="tab" aria-selected="false" data-ss-scope="qa" data-i18n="search.scopeQa">对话</button>
+            </div>
+            <div class="filter-tab-group" role="tablist" aria-label="会话范围">
+              <button class="filter-tab is-active" type="button" role="tab" aria-selected="true" data-ss-target="all" data-i18n="search.targetAll">全部会话</button>
+              <button class="filter-tab" type="button" role="tab" aria-selected="false" data-ss-target="current" data-i18n="search.targetCurrent">当前会话</button>
+            </div>
+          </div>
+          <div class="ss-status-bar" id="ssStatusBar"></div>
+        </div>
+
+        <div class="ss-results-wrap" id="ssResultsWrap">
+          <div class="ss-results-list" id="ssResultsList"></div>
         </div>
       </div>
     </div>

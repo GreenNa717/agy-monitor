@@ -14,6 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { proxyAwareFetch } from './accounts.mjs';
 import { ensureBackdropAssets } from './backdrop_manager.mjs';
+import { readBoostConfigSync } from './boost_tools.mjs';
+import { syncBoostHooks, syncBoostRules, syncMasteryHook } from './config_sync.mjs';
 import { atomicWriteJson } from './paths.mjs';
 import { detectWindowsHostEnv } from './wsl_bridge.mjs';
 
@@ -572,12 +574,31 @@ export async function applyPluginUpdate(
         }
       }
 
-      // Mirror official files in place while strictly preserving rules/AGENTS.md & plugin_data/*
+      // Mirror official files in place while strictly preserving rules/AGENTS.md, hooks.json toggles & plugin_data/*
       try {
         for (const rel of ROOT_FILES) {
           const src = path.join(extractedRoot, rel);
           const dest = path.join(pluginRoot, rel);
           if (fs.existsSync(src)) {
+            if (rel === 'hooks.json' && fs.existsSync(dest)) {
+              try {
+                const srcDoc = JSON.parse(fs.readFileSync(src, 'utf8'));
+                const prevDoc = JSON.parse(fs.readFileSync(dest, 'utf8'));
+                let preserved = false;
+                for (const hk of ['agy-danger-guard', 'agy-session-handoff', 'agy-mastery-self-summary']) {
+                  if (srcDoc?.[hk] && typeof prevDoc?.[hk]?.enabled === 'boolean') {
+                    srcDoc[hk].enabled = prevDoc[hk].enabled;
+                    preserved = true;
+                  }
+                }
+                if (preserved) {
+                  fs.writeFileSync(dest, `${JSON.stringify(srcDoc, null, 2)}\n`, 'utf8');
+                  continue;
+                }
+              } catch {
+                // Fall back to plain copy if either hooks.json is unreadable
+              }
+            }
             fs.copyFileSync(src, dest);
           } else if (OPTIONAL_ROOT_FILES.has(rel) && fs.existsSync(dest)) {
             fs.rmSync(dest, { force: true });
@@ -604,12 +625,23 @@ export async function applyPluginUpdate(
         throw mirrorErr;
       }
 
-      // Initialize rules/AGENTS.md only if absent; never overwrite user rules
+      // Initialize rules/AGENTS.md only if absent; preserve user rules, and refresh managed Boost block when prefs exist
       const srcAgents = path.join(extractedRoot, 'rules', 'AGENTS.md');
       const destAgents = path.join(pluginRoot, 'rules', 'AGENTS.md');
       if (fs.existsSync(srcAgents) && !fs.existsSync(destAgents)) {
         fs.mkdirSync(path.dirname(destAgents), { recursive: true });
         fs.copyFileSync(srcAgents, destAgents);
+      }
+      if (paths?.userPrefsFile && fs.existsSync(paths.userPrefsFile)) {
+        const currentBoost = readBoostConfigSync(paths.userPrefsFile);
+        await syncBoostRules(paths, currentBoost).catch(() => {});
+        await syncBoostHooks(paths, currentBoost).catch(() => {});
+      }
+      if (paths?.masteryConfigFile && fs.existsSync(paths.masteryConfigFile)) {
+        const masteryCfg = readJsonSyncSafe(paths.masteryConfigFile);
+        if (masteryCfg && typeof masteryCfg === 'object') {
+          await syncMasteryHook(paths, masteryCfg).catch(() => {});
+        }
       }
 
       const updatedManifest = readJsonSyncSafe(path.join(pluginRoot, 'plugin.json'));

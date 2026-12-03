@@ -184,10 +184,12 @@ function openReadOnlyCacheDb(cacheDbPath) {
 
 const rulesTokenCache = new Map();
 const schemaHasUpstreamCache = new Map();
+const schemaHasStepUpstreamCache = new Map();
 
 export function clearTelemetryTransientCaches() {
   rulesTokenCache.clear();
   schemaHasUpstreamCache.clear();
+  schemaHasStepUpstreamCache.clear();
 }
 
 function dbHasUpstreamModelCols(db, cacheDbPath) {
@@ -204,6 +206,24 @@ function dbHasUpstreamModelCols(db, cacheDbPath) {
   if (cacheDbPath && has) {
     if (schemaHasUpstreamCache.size > 16) schemaHasUpstreamCache.clear();
     schemaHasUpstreamCache.set(cacheDbPath, true);
+  }
+  return has;
+}
+
+function dbHasStepLedgerUpstreamCol(db, cacheDbPath) {
+  if (cacheDbPath && schemaHasStepUpstreamCache.has(cacheDbPath)) {
+    return schemaHasStepUpstreamCache.get(cacheDbPath);
+  }
+  const stepCols = new Set(
+    db
+      .prepare(`PRAGMA table_info(step_ledger)`)
+      .all()
+      .map((c) => String(c.name || '').toLowerCase())
+  );
+  const has = stepCols.has('upstream_model');
+  if (cacheDbPath && has) {
+    if (schemaHasStepUpstreamCache.size > 16) schemaHasStepUpstreamCache.clear();
+    schemaHasStepUpstreamCache.set(cacheDbPath, true);
   }
   return has;
 }
@@ -355,12 +375,17 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
         }
 
         if (!lightHudOnly) {
+          const hasStepUpstreamCol = dbHasStepLedgerUpstreamCol(db, cacheDbPath);
+          const effectiveModelExpr = hasStepUpstreamCol
+            ? `COALESCE(NULLIF(TRIM(upstream_model), ''), NULLIF(TRIM(model), ''))`
+            : `NULLIF(TRIM(model), '')`;
+
           availableModelsFromLogs = db
             .prepare(
-              `SELECT TRIM(model) AS model, MAX(created_at_ms) AS lastSeen, COUNT(*) AS calls
+              `SELECT ${effectiveModelExpr} AS model, MAX(created_at_ms) AS lastSeen, COUNT(*) AS calls
                FROM step_ledger
-               WHERE model IS NOT NULL AND TRIM(model) != ''
-               GROUP BY TRIM(model)
+               WHERE ${effectiveModelExpr} IS NOT NULL
+               GROUP BY ${effectiveModelExpr}
                ORDER BY lastSeen DESC`
             )
             .all()
@@ -369,7 +394,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
           const sinceMs = getRangeStartMs(range, nowMs);
           const usageSql =
             scope === 'current' && targetConvId
-              ? `SELECT COALESCE(NULLIF(TRIM(model), ''), '__unrecorded__') AS modelKey,
+              ? `SELECT COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
                         SUM(input_tokens) AS uncachedInput,
                         SUM(cache_read_tokens) AS cacheRead,
                         SUM(output_tokens) AS output
@@ -378,7 +403,7 @@ export async function queryTelemetrySnapshot(cacheDbPath, storage, paths, opts =
                    AND conv_id = ?
                    AND created_at_ms >= ?
                  GROUP BY modelKey`
-              : `SELECT COALESCE(NULLIF(TRIM(model), ''), '__unrecorded__') AS modelKey,
+              : `SELECT COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
                         SUM(input_tokens) AS uncachedInput,
                         SUM(cache_read_tokens) AS cacheRead,
                         SUM(output_tokens) AS output
@@ -768,6 +793,10 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
 
     const sinceMs = getRangeStartMs(range, nowMs);
 
+    const reqEffectiveModelExpr = hasUpstreamModel
+      ? `COALESCE(NULLIF(TRIM(upstream_model), ''), NULLIF(TRIM(model), ''))`
+      : `NULLIF(TRIM(model), '')`;
+
     // 1. Available models in scope + range (independent of model/status filter so dropdown stays complete)
     const scopeWhere = [`step_type IN ('PLANNER_RESPONSE', 'ERROR_MESSAGE')`, `created_at_ms >= ?`];
     const scopeParams = [sinceMs];
@@ -777,7 +806,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
     }
     const modelsSql = `
       SELECT CASE
-               WHEN TRIM(COALESCE(model, '')) != '' THEN TRIM(model)
+               WHEN ${reqEffectiveModelExpr} IS NOT NULL THEN ${reqEffectiveModelExpr}
                WHEN step_type = 'PLANNER_RESPONSE' THEN '__unrecorded__'
                ELSE ''
              END AS modelKey,
@@ -805,9 +834,9 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
 
     if (modelFilter) {
       if (modelFilter === '__unrecorded__') {
-        whereParts.push(`(model IS NULL OR TRIM(model) = '') AND step_type = 'PLANNER_RESPONSE'`);
+        whereParts.push(`(${reqEffectiveModelExpr} IS NULL) AND step_type = 'PLANNER_RESPONSE'`);
       } else {
-        whereParts.push(`TRIM(COALESCE(model, '')) = ?`);
+        whereParts.push(`COALESCE(${reqEffectiveModelExpr}, '') = ?`);
         params.push(modelFilter);
       }
     }
@@ -831,7 +860,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
 
     const costRows = db
       .prepare(
-        `SELECT COALESCE(NULLIF(TRIM(model), ''), '__unrecorded__') AS modelKey,
+        `SELECT COALESCE(${reqEffectiveModelExpr}, '__unrecorded__') AS modelKey,
                 step_type,
                 COALESCE(SUM(input_tokens), 0) AS sumUncachedIn,
                 COALESCE(SUM(cache_read_tokens), 0) AS sumCacheRead,
@@ -895,7 +924,8 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
           ? r.requested_model_label.trim()
           : '';
       const isPlanner = r.step_type === 'PLANNER_RESPONSE';
-      const modelDisplayKey = rawModel || (isPlanner ? '__unrecorded__' : '');
+      const effectiveModel = rawUpstream || rawModel;
+      const modelDisplayKey = effectiveModel || (isPlanner ? '__unrecorded__' : '');
       const uIn = Math.max(0, Number(r.input_tokens || 0));
       const cRead = Math.max(0, Number(r.cache_read_tokens || 0));
       const totalIn = uIn + cRead;
@@ -927,8 +957,8 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       let costUsd = null;
       if (totalIn === 0 && out === 0) {
         costUsd = rowStatus === 'error' ? 0 : null;
-      } else if (rawModel) {
-        costUsd = estimateModelCostUsd(rawModel, uIn, cRead, out);
+      } else if (effectiveModel) {
+        costUsd = estimateModelCostUsd(effectiveModel, uIn, cRead, out);
       }
 
       const convMeta = convTitleMap ? convTitleMap.get(String(r.conv_id)) : null;
@@ -941,6 +971,7 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
         createdAtMs: Number(r.created_at_ms || 0),
         model: modelDisplayKey,
         upstreamModel: rawUpstream || null,
+        requestedModel: rawModel || null,
         requestedModelLabel: rawReqLabel || null,
         uncachedInput: uIn,
         cacheRead: cRead,
@@ -1038,6 +1069,308 @@ export function queryRequestLogs(cacheDbPath, opts = {}) {
       // Ignore close error
     }
   }
+}
+
+function formatLocalDateKey(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function assignQuantileLevels(days, getVal) {
+  const nonZero = days
+    .filter((d) => !d.isFuture && getVal(d) > 0)
+    .map((d) => getVal(d))
+    .sort((a, b) => a - b);
+  if (nonZero.length === 0) return () => 0;
+  const maxVal = nonZero[nonZero.length - 1];
+  if (nonZero.length <= 3) {
+    return (v) => {
+      if (v <= 0) return 0;
+      const ratio = v / maxVal;
+      if (ratio >= 0.75) return 4;
+      if (ratio >= 0.45) return 3;
+      if (ratio >= 0.2) return 2;
+      return 1;
+    };
+  }
+  const q1 = nonZero[Math.floor((nonZero.length - 1) * 0.25)];
+  const q2 = nonZero[Math.floor((nonZero.length - 1) * 0.5)];
+  const q3 = nonZero[Math.floor((nonZero.length - 1) * 0.75)];
+  return (v) => {
+    if (v <= 0) return 0;
+    if (v > q3) return 4;
+    if (v > q2) return 3;
+    if (v > q1) return 2;
+    return 1;
+  };
+}
+
+/**
+ * Query a 53-week (371-day) GitHub-style daily token & activity heatmap from telemetry_cache.db.
+ * Groups models by effective upstream model_id (fallback to requested model) to stay consistent
+ * with tokenUsage and queryRequestLogs.
+ */
+export function queryUsageHeatmap(cacheDbPath, opts = {}) {
+  const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : Date.now();
+  const weeks = Math.max(4, Math.min(53, Math.trunc(Number(opts.weeks) || 53)));
+  const modelFilter = typeof opts.model === 'string' ? opts.model.trim() : '';
+
+  const today = new Date(nowMs);
+  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const todayKey = formatLocalDateKey(todayStart);
+  const todayDow = todayStart.getDay(); // 0=Sun..6=Sat
+  const currentWeekSun = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() - todayDow);
+  const gridStart = new Date(
+    currentWeekSun.getFullYear(),
+    currentWeekSun.getMonth(),
+    currentWeekSun.getDate() - (weeks - 1) * 7,
+  );
+  const gridStartMs = gridStart.getTime();
+  const totalSlots = weeks * 7;
+
+  const dayMap = new Map();
+  const days = [];
+  for (let i = 0; i < totalSlots; i += 1) {
+    const cur = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+    const key = formatLocalDateKey(cur);
+    const isFuture = cur.getTime() > todayStart.getTime();
+    const rec = {
+      date: key,
+      month: cur.getMonth() + 1,
+      dayOfMonth: cur.getDate(),
+      dayOfWeek: cur.getDay(),
+      weekIndex: Math.floor(i / 7),
+      isFuture,
+      isToday: key === todayKey,
+      totalTokens: 0,
+      uncachedInput: 0,
+      cacheRead: 0,
+      output: 0,
+      calls: 0,
+      convCount: 0,
+      cacheHitPct: null,
+      estimatedCostUsd: 0,
+      hasUnpriced: false,
+      tokenLevel: 0,
+      callLevel: 0,
+      topModels: [],
+      _models: new Map(),
+    };
+    days.push(rec);
+    dayMap.set(key, rec);
+  }
+
+  let models = [];
+  const db = openReadOnlyCacheDb(cacheDbPath);
+  if (db) {
+    try {
+      const hasStepUpstreamCol = dbHasStepLedgerUpstreamCol(db, cacheDbPath);
+      const effectiveModelExpr = hasStepUpstreamCol
+        ? `COALESCE(NULLIF(TRIM(upstream_model), ''), NULLIF(TRIM(model), ''))`
+        : `NULLIF(TRIM(model), '')`;
+
+      models = db
+        .prepare(
+          `SELECT COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
+                  COUNT(*) AS calls,
+                  COALESCE(SUM(input_tokens + cache_read_tokens + output_tokens), 0) AS totalTokens
+           FROM step_ledger
+           WHERE step_type = 'PLANNER_RESPONSE'
+             AND created_at_ms >= ?
+           GROUP BY modelKey
+           ORDER BY totalTokens DESC`,
+        )
+        .all(gridStartMs)
+        .map((r) => ({
+          id: String(r.modelKey),
+          calls: Number(r.calls || 0),
+          totalTokens: Number(r.totalTokens || 0),
+        }));
+
+      const whereParts = [`step_type = 'PLANNER_RESPONSE'`, `created_at_ms >= ?`];
+      const params = [gridStartMs];
+      if (modelFilter) {
+        if (modelFilter === '__unrecorded__') {
+          whereParts.push(`(${effectiveModelExpr} IS NULL)`);
+        } else {
+          whereParts.push(`COALESCE(${effectiveModelExpr}, '') = ?`);
+          params.push(modelFilter);
+        }
+      }
+      const whereSql = whereParts.join(' AND ');
+
+      const rows = db
+        .prepare(
+          `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
+                  COALESCE(${effectiveModelExpr}, '__unrecorded__') AS modelKey,
+                  COUNT(*) AS calls,
+                  COALESCE(SUM(input_tokens), 0) AS uncachedInput,
+                  COALESCE(SUM(cache_read_tokens), 0) AS cacheRead,
+                  COALESCE(SUM(output_tokens), 0) AS output
+           FROM step_ledger
+           WHERE ${whereSql}
+           GROUP BY dayKey, modelKey`,
+        )
+        .all(...params);
+
+      const convRows = db
+        .prepare(
+          `SELECT strftime('%Y-%m-%d', created_at_ms / 1000, 'unixepoch', 'localtime') AS dayKey,
+                  COUNT(DISTINCT conv_id) AS convCount
+           FROM step_ledger
+           WHERE ${whereSql}
+           GROUP BY dayKey`,
+        )
+        .all(...params);
+
+      for (const cr of convRows) {
+        const rec = dayMap.get(String(cr.dayKey || ''));
+        if (rec) rec.convCount = Number(cr.convCount || 0);
+      }
+
+      for (const r of rows) {
+        const rec = dayMap.get(String(r.dayKey || ''));
+        if (!rec) continue;
+        const mKey = String(r.modelKey || '__unrecorded__');
+        const uIn = Math.max(0, Number(r.uncachedInput || 0));
+        const cRead = Math.max(0, Number(r.cacheRead || 0));
+        const out = Math.max(0, Number(r.output || 0));
+        const calls = Math.max(0, Number(r.calls || 0));
+        const total = uIn + cRead + out;
+
+        rec.uncachedInput += uIn;
+        rec.cacheRead += cRead;
+        rec.output += out;
+        rec.totalTokens += total;
+        rec.calls += calls;
+        if (mKey === '__unrecorded__') {
+          rec.hasUnpriced = true;
+        } else if (total > 0) {
+          rec.estimatedCostUsd += estimateModelCostUsd(mKey, uIn, cRead, out);
+        }
+        rec._models.set(mKey, (rec._models.get(mKey) || 0) + total);
+      }
+    } catch {
+      // Non-fatal SQLite read error; return zero-filled grid gracefully
+    } finally {
+      try {
+        db.close();
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
+
+  const tokenLvlFn = assignQuantileLevels(days, (d) => d.totalTokens);
+  const callLvlFn = assignQuantileLevels(days, (d) => d.calls);
+
+  let totalTokens = 0;
+  let totalCalls = 0;
+  let totalCostUsd = 0;
+  let hasUnpriced = false;
+  let activeDays = 0;
+  let totalPastDays = 0;
+  let longestStreak = 0;
+  let runningStreak = 0;
+  let peakDay = null;
+
+  const publicDays = days.map((d) => {
+    const totalIn = d.uncachedInput + d.cacheRead;
+    const cacheHitPct = totalIn > 0 ? Math.round((d.cacheRead / totalIn) * 100) : null;
+    const costRounded = Number(d.estimatedCostUsd.toFixed(4));
+    const topModels = [...d._models.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([id, toks]) => ({
+        id,
+        totalTokens: toks,
+        sharePct: d.totalTokens > 0 ? Math.round((toks / d.totalTokens) * 100) : 0,
+      }));
+
+    if (!d.isFuture) {
+      totalPastDays += 1;
+      totalTokens += d.totalTokens;
+      totalCalls += d.calls;
+      totalCostUsd += d.estimatedCostUsd;
+      if (d.hasUnpriced) hasUnpriced = true;
+      if (d.totalTokens > 0 || d.calls > 0) {
+        activeDays += 1;
+        runningStreak += 1;
+        if (runningStreak > longestStreak) longestStreak = runningStreak;
+        if (!peakDay || d.totalTokens > peakDay.totalTokens) {
+          peakDay = { date: d.date, totalTokens: d.totalTokens, calls: d.calls };
+        }
+      } else {
+        runningStreak = 0;
+      }
+    }
+
+    return {
+      date: d.date,
+      month: d.month,
+      dayOfMonth: d.dayOfMonth,
+      dayOfWeek: d.dayOfWeek,
+      weekIndex: d.weekIndex,
+      isFuture: d.isFuture,
+      isToday: d.isToday,
+      totalTokens: d.totalTokens,
+      uncachedInput: d.uncachedInput,
+      cacheRead: d.cacheRead,
+      output: d.output,
+      calls: d.calls,
+      convCount: d.convCount,
+      cacheHitPct,
+      estimatedCostUsd: costRounded,
+      tokenLevel: d.isFuture ? 0 : tokenLvlFn(d.totalTokens),
+      callLevel: d.isFuture ? 0 : callLvlFn(d.calls),
+      topModels,
+    };
+  });
+
+  // Current streak: count backwards from today (if today has no activity yet, allow streak ending yesterday)
+  let currentStreak = 0;
+  let todayIdx = publicDays.findIndex((d) => d.isToday);
+  if (todayIdx === -1) {
+    for (let i = publicDays.length - 1; i >= 0; i -= 1) {
+      if (!publicDays[i].isFuture) {
+        todayIdx = i;
+        break;
+      }
+    }
+  }
+  if (todayIdx >= 0) {
+    let cursor = todayIdx;
+    if (publicDays[cursor].totalTokens === 0 && publicDays[cursor].calls === 0 && cursor > 0) {
+      cursor -= 1;
+    }
+    while (cursor >= 0 && (publicDays[cursor].totalTokens > 0 || publicDays[cursor].calls > 0)) {
+      currentStreak += 1;
+      cursor -= 1;
+    }
+  }
+
+  return {
+    ok: true,
+    weeks,
+    model: modelFilter,
+    startDate: publicDays[0]?.date || '',
+    endDate: todayKey,
+    summary: {
+      totalTokens,
+      totalCalls,
+      estimatedCostUsd: Number(totalCostUsd.toFixed(2)),
+      hasUnpriced,
+      activeDays,
+      totalDays: totalPastDays,
+      currentStreak,
+      longestStreak,
+      peakDay,
+    },
+    models,
+    days: publicDays,
+  };
 }
 
 /**

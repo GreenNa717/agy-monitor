@@ -208,6 +208,32 @@ export function createSessionsHub({
   const favoriteAddDropdown = document.getElementById("favoriteAddDropdown");
   const feedbackEl = document.getElementById("sessionsFeedback");
 
+  // Full-text session search modal DOM nodes
+  const globalSearchBtn = document.getElementById("globalSearchBtn");
+  const ssModal = document.getElementById("sessionSearchModal");
+  const ssQueryInput = document.getElementById("ssQueryInput");
+  const ssCaseBtn = document.getElementById("ssCaseBtn");
+  const ssRegexBtn = document.getElementById("ssRegexBtn");
+  const ssSubmitBtn = document.getElementById("ssSearchSubmitBtn");
+  const ssStatusBar = document.getElementById("ssStatusBar");
+  const ssResultsList = document.getElementById("ssResultsList");
+  const ssResultsWrap = document.getElementById("ssResultsWrap");
+  const ssCloseEls = ssModal ? ssModal.querySelectorAll("[data-ss-modal-close]") : [];
+  const ssScopeTabs = ssModal ? ssModal.querySelectorAll("[data-ss-scope]") : [];
+  const ssTargetTabs = ssModal ? ssModal.querySelectorAll("[data-ss-target]") : [];
+
+  const ssState = {
+    open: false,
+    query: "",
+    scope: "all",
+    targetMode: "all",
+    regex: false,
+    caseSensitive: false,
+    fetchSeq: 0,
+    debounceTimer: null,
+    lastData: null,
+  };
+
   let translator = t;
   let activeConvId = "";
   let hubData = {
@@ -343,13 +369,13 @@ export function createSessionsHub({
     syncFavorites(nextIds);
   }
 
-  async function copySessionId(session) {
-    const id = String(session?.id || "").trim();
-    if (!id) return;
+  async function copyPlainText(text, okMsg, failMsg) {
+    const val = String(text || "");
+    if (!val) return false;
     let copied = false;
     try {
       if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(id);
+        await navigator.clipboard.writeText(val);
         copied = true;
       }
     } catch {
@@ -358,7 +384,7 @@ export function createSessionsHub({
     if (!copied && typeof document !== "undefined" && document.body) {
       try {
         const ta = document.createElement("textarea");
-        ta.value = id;
+        ta.value = val;
         ta.setAttribute("readonly", "readonly");
         ta.style.position = "fixed";
         ta.style.opacity = "0";
@@ -371,11 +397,22 @@ export function createSessionsHub({
         copied = false;
       }
     }
-    if (copied) {
-      showFeedback(tr("sessions.copiedIdNotice", "已复制会话 ID：{id}", { id: `${id.slice(0, 8)}…` }));
-    } else {
-      onToast?.(tr("sessions.copyIdFailed", "复制失败，请手动查看 ID：{id}", { id }), "error");
+    if (copied && okMsg) {
+      showFeedback(okMsg);
+    } else if (!copied && failMsg) {
+      onToast?.(failMsg, "error");
     }
+    return copied;
+  }
+
+  async function copySessionId(session) {
+    const id = String(session?.id || "").trim();
+    if (!id) return;
+    await copyPlainText(
+      id,
+      tr("sessions.copiedIdNotice", "已复制会话 ID：{id}", { id: `${id.slice(0, 8)}…` }),
+      tr("sessions.copyIdFailed", "复制失败，请手动查看 ID：{id}", { id }),
+    );
   }
 
   function moveFavorite(id, delta) {
@@ -843,6 +880,415 @@ export function createSessionsHub({
     cleanups.push(() => document.removeEventListener("keydown", onDocKeyDown));
   }
 
+  // ========== Full-Text Session Search Modal (Commands / Code / Dialogue) ==========
+  function appendHighlightedText(parentEl, rawText, queryStr, { regex = false, caseSensitive = false } = {}) {
+    const text = String(rawText || "");
+    const q = String(queryStr || "").trim();
+    if (!q) {
+      parentEl.appendChild(document.createTextNode(text));
+      return;
+    }
+    let re = null;
+    try {
+      const src = regex ? q : q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      re = new RegExp(src, caseSensitive ? "g" : "gi");
+    } catch {
+      parentEl.appendChild(document.createTextNode(text));
+      return;
+    }
+    let lastIndex = 0;
+    let count = 0;
+    let m;
+    while ((m = re.exec(text)) !== null && count < 40) {
+      if (m[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
+      }
+      if (m.index > lastIndex) {
+        parentEl.appendChild(document.createTextNode(text.slice(lastIndex, m.index)));
+      }
+      const mark = document.createElement("mark");
+      mark.className = "ss-hl";
+      mark.textContent = m[0];
+      parentEl.appendChild(mark);
+      lastIndex = m.index + m[0].length;
+      count += 1;
+    }
+    if (lastIndex < text.length) {
+      parentEl.appendChild(document.createTextNode(text.slice(lastIndex)));
+    }
+  }
+
+  function formatSearchHitTime(ms) {
+    const ts = Number(ms);
+    if (!Number.isFinite(ts) || ts <= 0) return "";
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function syncSearchFilterDom() {
+    ssScopeTabs.forEach((btn) => {
+      const cur = btn.getAttribute("data-ss-scope") === ssState.scope;
+      btn.classList.toggle("is-active", cur);
+      btn.setAttribute("aria-selected", String(cur));
+    });
+    ssTargetTabs.forEach((btn) => {
+      const cur = btn.getAttribute("data-ss-target") === ssState.targetMode;
+      btn.classList.toggle("is-active", cur);
+      btn.setAttribute("aria-selected", String(cur));
+    });
+    if (ssCaseBtn) {
+      ssCaseBtn.classList.toggle("is-active", ssState.caseSensitive);
+      ssCaseBtn.setAttribute("aria-pressed", String(ssState.caseSensitive));
+    }
+    if (ssRegexBtn) {
+      ssRegexBtn.classList.toggle("is-active", ssState.regex);
+      ssRegexBtn.setAttribute("aria-pressed", String(ssState.regex));
+    }
+  }
+
+  function renderSearchEmpty(text, isError = false) {
+    if (!ssResultsList) return;
+    ssResultsList.textContent = "";
+    const el = document.createElement("div");
+    el.className = `ss-empty-state${isError ? " is-error" : ""}`;
+    el.textContent = text;
+    ssResultsList.appendChild(el);
+  }
+
+  function renderSearchResults(data) {
+    if (!ssResultsList) return;
+    const hits = Array.isArray(data?.hits) ? data.hits : [];
+    const searched = Number(data?.searchedConversations || 0);
+    const matched = Number(data?.matchedConversations || 0);
+
+    if (ssStatusBar) {
+      if (ssState.query) {
+        ssStatusBar.textContent = tr(
+          "search.statusResult",
+          "检索 {searched} 个会话 · 命中 {matched} 个会话 / {total} 条",
+          { searched, matched, total: hits.length },
+        );
+      } else {
+        ssStatusBar.textContent = tr(
+          "search.statusBrowse",
+          "最近 {total} 条{kind}（检索 {searched} 个会话，输入关键字可即时筛选）",
+          {
+            total: hits.length,
+            kind:
+              ssState.scope === "commands"
+                ? tr("search.scopeCommands", "历史命令")
+                : tr("search.scopeCode", "代码块"),
+            searched,
+          },
+        );
+      }
+    }
+
+    if (hits.length === 0) {
+      renderSearchEmpty(tr("search.noHits", "未找到匹配的历史记录"));
+      return;
+    }
+
+    ssResultsList.textContent = "";
+    const kindLabels = {
+      command: tr("search.kindCommand", "命令"),
+      code: tr("search.kindCode", "代码"),
+      dialogue: tr("search.kindDialogue", "对话"),
+      tool: tr("search.kindTool", "工具"),
+    };
+
+    hits.forEach((hit) => {
+      const card = document.createElement("article");
+      card.className = `ss-hit-card is-${hit.kind || "dialogue"}`;
+
+      const topRow = document.createElement("div");
+      topRow.className = "ss-hit-header";
+
+      const metaLeft = document.createElement("div");
+      metaLeft.className = "ss-hit-meta";
+
+      const kindPill = document.createElement("span");
+      kindPill.className = `ss-kind-pill is-${hit.kind || "dialogue"}`;
+      const baseKindLabel = kindLabels[hit.kind] || hit.role || "对话";
+      kindPill.textContent =
+        hit.kind === "code" && hit.meta && hit.meta !== "code"
+          ? `${baseKindLabel} · ${hit.meta}`
+          : hit.kind === "command" && hit.meta && hit.meta !== "run_command"
+            ? `${baseKindLabel} · ${hit.meta}`
+            : baseKindLabel;
+      metaLeft.appendChild(kindPill);
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "ss-hit-title";
+      titleSpan.textContent = hit.title || hit.shortId || tr("sessions.untitled", "未命名对话");
+      titleSpan.title = `${hit.title || hit.id} (${hit.id})`;
+      metaLeft.appendChild(titleSpan);
+
+      if (hit.workspace) {
+        const wsSpan = document.createElement("span");
+        wsSpan.className = "ss-hit-ws";
+        wsSpan.textContent = extractWorkspaceName(hit.workspace, "");
+        if (wsSpan.textContent) metaLeft.appendChild(wsSpan);
+      }
+
+      const timeStr = formatSearchHitTime(hit.createdAtMs);
+      if (timeStr) {
+        const timeSpan = document.createElement("span");
+        timeSpan.className = "ss-hit-time is-mono";
+        timeSpan.textContent = timeStr;
+        metaLeft.appendChild(timeSpan);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "ss-hit-actions";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "ss-action-btn";
+      copyBtn.textContent =
+        hit.kind === "command"
+          ? tr("search.copyCmd", "复制命令")
+          : hit.kind === "code"
+            ? tr("search.copyCode", "复制代码")
+            : tr("search.copyText", "复制");
+      copyBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void copyPlainText(
+          hit.copyText || hit.preview || hit.snippet || "",
+          tr("search.copiedNotice", "已复制到剪贴板"),
+          tr("search.copyFailed", "复制失败"),
+        );
+      });
+
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "ss-action-btn is-primary";
+      jumpBtn.textContent = tr("search.openConv", "跳转会话");
+      jumpBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeSearchModal();
+        activateSession({ id: hit.id, title: hit.title, workspace: hit.workspace });
+      });
+
+      const idBtn = document.createElement("button");
+      idBtn.type = "button";
+      idBtn.className = "ss-action-btn";
+      idBtn.textContent = "ID";
+      idBtn.title = tr("sessions.copyIdBtn", "复制会话 ID");
+      idBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void copySessionId({ id: hit.id });
+      });
+
+      actions.appendChild(copyBtn);
+      actions.appendChild(jumpBtn);
+      actions.appendChild(idBtn);
+
+      topRow.appendChild(metaLeft);
+      topRow.appendChild(actions);
+      card.appendChild(topRow);
+
+      const isCodeLike = hit.kind === "command" || hit.kind === "code";
+      const bodyEl = document.createElement(isCodeLike ? "pre" : "div");
+      bodyEl.className = isCodeLike ? "ss-hit-code is-mono" : "ss-hit-text";
+      appendHighlightedText(bodyEl, hit.preview || hit.snippet || "", ssState.query, {
+        regex: ssState.regex,
+        caseSensitive: ssState.caseSensitive,
+      });
+      card.appendChild(bodyEl);
+
+      ssResultsList.appendChild(card);
+    });
+  }
+
+  async function executeSessionSearch() {
+    if (!ssState.open || destroyed) return;
+    syncSearchFilterDom();
+    const q = ssState.query.trim();
+    const canBrowseEmpty = ssState.scope === "commands" || ssState.scope === "code";
+    if (!q && !canBrowseEmpty) {
+      if (ssStatusBar) {
+        ssStatusBar.textContent = tr(
+          "search.idleHint",
+          "输入关键词搜索全部历史对话、命令与代码块，或点击「历史命令 / 代码块」直接浏览最近记录",
+        );
+      }
+      renderSearchEmpty(tr("search.startTyping", "输入关键词开始全会话搜索…"));
+      return;
+    }
+
+    const seq = ++ssState.fetchSeq;
+    if (ssStatusBar) ssStatusBar.textContent = tr("search.searching", "正在检索本地会话记录…");
+    renderSearchEmpty(tr("search.searching", "正在检索本地会话记录…"));
+
+    try {
+      const qs = new URLSearchParams({
+        q,
+        scope: ssState.scope,
+        regex: ssState.regex ? "1" : "0",
+        caseSensitive: ssState.caseSensitive ? "1" : "0",
+        limit: "50",
+        maxPerConv: "6",
+      });
+      if (ssState.targetMode === "current" && activeConvId) {
+        qs.set("convId", activeConvId);
+      }
+      const data = await requestJson(apiFetch, `/api/sessions/search?${qs.toString()}`, { method: "GET" });
+      if (destroyed || !ssState.open || seq !== ssState.fetchSeq) return;
+      if (data?.ok === false) {
+        throw new Error(data.error || tr("search.failed", "搜索失败"));
+      }
+      ssState.lastData = data;
+      renderSearchResults(data);
+      if (ssResultsWrap) ssResultsWrap.scrollTop = 0;
+    } catch (err) {
+      if (destroyed || !ssState.open || seq !== ssState.fetchSeq) return;
+      const msg = err?.message || tr("search.failed", "搜索失败");
+      if (ssStatusBar) ssStatusBar.textContent = msg;
+      renderSearchEmpty(msg, true);
+    }
+  }
+
+  function scheduleSessionSearch(immediate = false) {
+    if (ssState.debounceTimer) {
+      clearTimeout(ssState.debounceTimer);
+      ssState.debounceTimer = null;
+    }
+    if (immediate) {
+      void executeSessionSearch();
+      return;
+    }
+    ssState.debounceTimer = setTimeout(() => {
+      ssState.debounceTimer = null;
+      void executeSessionSearch();
+    }, 220);
+  }
+
+  function openSearchModal(initialScope) {
+    if (!ssModal) return;
+    if (initialScope) ssState.scope = initialScope;
+    ssState.open = true;
+    ssModal.hidden = false;
+    syncSearchFilterDom();
+    if (ssQueryInput) {
+      ssQueryInput.value = ssState.query;
+      ssQueryInput.focus();
+      ssQueryInput.select();
+    }
+    scheduleSessionSearch(true);
+  }
+
+  function closeSearchModal() {
+    if (!ssModal || !ssState.open) return;
+    ssState.open = false;
+    ssState.fetchSeq += 1;
+    if (ssState.debounceTimer) {
+      clearTimeout(ssState.debounceTimer);
+      ssState.debounceTimer = null;
+    }
+    ssModal.hidden = true;
+  }
+
+  if (globalSearchBtn) {
+    const onOpenSearch = () => openSearchModal();
+    globalSearchBtn.addEventListener("click", onOpenSearch);
+    cleanups.push(() => globalSearchBtn.removeEventListener("click", onOpenSearch));
+  }
+
+  ssCloseEls.forEach((el) => {
+    const onCloseSearch = () => closeSearchModal();
+    el.addEventListener("click", onCloseSearch);
+    cleanups.push(() => el.removeEventListener("click", onCloseSearch));
+  });
+
+  if (ssQueryInput) {
+    const onInput = () => {
+      ssState.query = ssQueryInput.value || "";
+      scheduleSessionSearch(false);
+    };
+    const onInputKeyDown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        ssState.query = ssQueryInput.value || "";
+        scheduleSessionSearch(true);
+      }
+    };
+    ssQueryInput.addEventListener("input", onInput);
+    ssQueryInput.addEventListener("keydown", onInputKeyDown);
+    cleanups.push(() => ssQueryInput.removeEventListener("input", onInput));
+    cleanups.push(() => ssQueryInput.removeEventListener("keydown", onInputKeyDown));
+  }
+
+  if (ssSubmitBtn) {
+    const onSubmit = () => {
+      if (ssQueryInput) ssState.query = ssQueryInput.value || "";
+      scheduleSessionSearch(true);
+    };
+    ssSubmitBtn.addEventListener("click", onSubmit);
+    cleanups.push(() => ssSubmitBtn.removeEventListener("click", onSubmit));
+  }
+
+  if (ssCaseBtn) {
+    const onCase = () => {
+      ssState.caseSensitive = !ssState.caseSensitive;
+      syncSearchFilterDom();
+      scheduleSessionSearch(true);
+    };
+    ssCaseBtn.addEventListener("click", onCase);
+    cleanups.push(() => ssCaseBtn.removeEventListener("click", onCase));
+  }
+
+  if (ssRegexBtn) {
+    const onRegex = () => {
+      ssState.regex = !ssState.regex;
+      syncSearchFilterDom();
+      scheduleSessionSearch(true);
+    };
+    ssRegexBtn.addEventListener("click", onRegex);
+    cleanups.push(() => ssRegexBtn.removeEventListener("click", onRegex));
+  }
+
+  ssScopeTabs.forEach((btn) => {
+    const onScope = () => {
+      const next = btn.getAttribute("data-ss-scope");
+      if (!next || next === ssState.scope) return;
+      ssState.scope = next;
+      syncSearchFilterDom();
+      scheduleSessionSearch(true);
+    };
+    btn.addEventListener("click", onScope);
+    cleanups.push(() => btn.removeEventListener("click", onScope));
+  });
+
+  ssTargetTabs.forEach((btn) => {
+    const onTarget = () => {
+      const next = btn.getAttribute("data-ss-target");
+      if (!next || next === ssState.targetMode) return;
+      ssState.targetMode = next;
+      syncSearchFilterDom();
+      scheduleSessionSearch(true);
+    };
+    btn.addEventListener("click", onTarget);
+    cleanups.push(() => btn.removeEventListener("click", onTarget));
+  });
+
+  const onGlobalSearchKeyDown = (e) => {
+    if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "k") {
+      e.preventDefault();
+      if (ssState.open) closeSearchModal();
+      else openSearchModal();
+      return;
+    }
+    if (e.key === "Escape" && ssState.open) {
+      e.stopImmediatePropagation?.();
+      closeSearchModal();
+    }
+  };
+  document.addEventListener("keydown", onGlobalSearchKeyDown, true);
+  cleanups.push(() => document.removeEventListener("keydown", onGlobalSearchKeyDown, true));
+
   renderAll();
 
   return {
@@ -886,9 +1332,13 @@ export function createSessionsHub({
     setTranslator(nextT) {
       translator = nextT;
       renderAll();
+      if (ssState.open && ssState.lastData) {
+        renderSearchResults(ssState.lastData);
+      }
     },
     destroy() {
       destroyed = true;
+      closeSearchModal();
       if (feedbackTimer) {
         clearTimeout(feedbackTimer);
         feedbackTimer = null;
