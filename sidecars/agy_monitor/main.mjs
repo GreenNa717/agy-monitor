@@ -125,6 +125,7 @@ import {
   listOfficialReleases,
   openRepoInBrowser,
 } from './backend/updater.mjs';
+import { repairAndUninstallPlugin } from './backend/uninstaller.mjs';
 import { detectWindowsHostEnv, toWindowsPath } from './backend/wsl_bridge.mjs';
 
 // Optional pluggable extensions (absent or disabled -> zero effect on core)
@@ -1179,6 +1180,9 @@ export function createMonitorHandlers({
   shrinkWorkerMemory = null,
   hudInjectorModule = hudInjectorMod,
   cdpBridgeModule = cdpBridgeMod,
+  onUninstallPrepare = null,
+  onUninstallExit = null,
+  uninstallerFn = repairAndUninstallPlugin,
 } = {}) {
   const resolvedPaths = paths || resolvePaths();
   const store = storage || createStorage(resolvedPaths);
@@ -3569,6 +3573,114 @@ export function createMonitorHandlers({
     return result;
   });
 
+  let uninstallInFlight = false;
+  register('POST', '/api/plugin/uninstall', async (data = {}) => {
+    if (data?.confirm !== true) {
+      return errorResponse(ResponseCtor, 400, '请先确认卸载操作');
+    }
+    if (uninstallInFlight) {
+      return errorResponse(ResponseCtor, 409, '正在修复本机设置并卸载插件，请稍候');
+    }
+    uninstallInFlight = true;
+    try {
+      const purgeData = data?.purgeData === true;
+      const stopLiveServices = async () => {
+        if (typeof onUninstallPrepare === 'function') {
+          await Promise.resolve(onUninstallPrepare()).catch(() => {});
+        }
+        quotaAutoResume?.stop?.();
+        geminiWarmKeeper?.stop?.();
+        memory?.stopAutoGuard?.();
+        accounts?.stopLifecycleWatcher?.();
+        await accounts?.stopOauthWatch?.().catch(() => {});
+        await accounts?.cancelDirectBrowserOauth?.().catch(() => {});
+        if (process.env.AGY_DISABLE_EXTENSIONS !== '1' && process.env.AGY_DISABLE_EXTENSIONS !== 'true') {
+          for (const ext of installedExtensions) {
+            if (typeof ext?.onShutdown === 'function') {
+              await Promise.resolve(ext.onShutdown({ paths: resolvedPaths, storage: store, skipWorker: false })).catch(
+                () => {},
+              );
+            }
+          }
+        }
+      };
+
+      const clearCdpHostDom = async () => {
+        const cleanThemes = {
+          hostThemeMode: 'backdrop',
+          hudInjectionMode: 'uia',
+          backdropEnabled: false,
+          hudEnabled: false,
+          hudAutoReinject: false,
+          liteMode: false,
+        };
+        await cdp
+          .sync(cleanThemes, { hostLanguage: 'en', liteMode: false, antiBanBlockHostInject: true })
+          .catch(() => {});
+        await cdp.dispose({ preserveHostDom: false }).catch(() => {});
+      };
+
+      const resetStoredSwitches = async () => {
+        const curPrefs = await store.getPrefs().catch(() => ({}));
+        const curProxy = normalizeProxyConfig(curPrefs?.proxy);
+        const curMemGuard =
+          curPrefs?.memoryGuard && typeof curPrefs.memoryGuard === 'object' ? curPrefs.memoryGuard : {};
+        const curHostSlim =
+          curMemGuard?.hostSlim && typeof curMemGuard.hostSlim === 'object' ? curMemGuard.hostSlim : {};
+        await store
+          .updatePrefs({
+            antiBanLevel: 'medium',
+            antiBanMode: true,
+            proxy: { ...curProxy, enabled: false },
+            memoryGuard: {
+              ...curMemGuard,
+              hostSlim: { ...curHostSlim, enabled: false },
+            },
+          })
+          .catch(() => {});
+        await store
+          .saveThemes({
+            hostThemeMode: 'backdrop',
+            hudInjectionMode: 'uia',
+            backdropEnabled: false,
+            hudEnabled: false,
+            hudAutoReinject: false,
+          })
+          .catch(() => {});
+        await accounts?.updateAccountSettings?.({ autoSwitchEnabled: false }).catch(() => {});
+      };
+
+      const restoreAsarImpl =
+        typeof hudInjectorModule?.restoreStockAsar === 'function'
+          ? hudInjectorModule.restoreStockAsar
+          : restoreStockAsar;
+
+      const result = await uninstallerFn({
+        paths: resolvedPaths,
+        purgeData,
+        deferSelfRemoval: typeof onUninstallExit === 'function',
+        stopLiveServices,
+        clearCdpHostDom,
+        resetStoredSwitches,
+        restoreAsarFn: (p) => restoreAsarImpl(p),
+        uninstallStatusLineFn: uninstallOfficialStatusLineHook,
+        restoreOpacityFn: restoreHostOpacityFallback,
+      });
+
+      if (!result?.ok) {
+        return errorResponse(ResponseCtor, 500, result?.message || '修复并卸载插件失败');
+      }
+      if (result.scheduledSelfRemoval && typeof onUninstallExit === 'function') {
+        onUninstallExit(result);
+      }
+      return result;
+    } catch (err) {
+      return errorResponse(ResponseCtor, 500, err?.message || '修复并卸载插件失败');
+    } finally {
+      uninstallInFlight = false;
+    }
+  });
+
   // ---- Multi-Account Management (DPAPI Vault + Detached Safe Switch + Auto-Resume) ----
   register('GET', '/api/accounts', async () => {
     try {
@@ -4253,6 +4365,9 @@ export async function startSidecarServer({
     }),
   });
 
+  let prepareForUninstall = () => {};
+  let scheduleUninstallShutdown = null;
+
   const routes = createMonitorHandlers({
     paths,
     storage,
@@ -4268,6 +4383,13 @@ export async function startSidecarServer({
     memoryManager: sharedMemoryManager,
     getWorkerPid: () => worker.getPid?.() || 0,
     shrinkWorkerMemory: () => worker.shrinkMemory?.(),
+    onUninstallPrepare: () => prepareForUninstall(),
+    onUninstallExit:
+      !skipWorker && process.env.AGY_DISABLE_UNINSTALL_EXIT !== '1'
+        ? () => {
+            scheduleUninstallShutdown?.();
+          }
+        : null,
   });
 
   for (const [key, handler] of routes.entries()) {
@@ -4559,6 +4681,29 @@ export async function startSidecarServer({
       await app.close();
     })();
     return shutdownPromise;
+  };
+
+  prepareForUninstall = () => {
+    ownerLsWatchdog?.stop?.();
+    leaderLease.stop();
+    clearTimeout(activeViewTimer);
+    if (companionWatchdogTimer) {
+      clearInterval(companionWatchdogTimer);
+      companionWatchdogTimer = null;
+    }
+    try {
+      activeViewWatcher?.close?.();
+      activeViewWatcher = null;
+    } catch {
+      // Ignore watcher close error
+    }
+  };
+
+  scheduleUninstallShutdown = () => {
+    const t = setTimeout(() => {
+      void shutdown({ preserveHostDom: false }).finally(() => process.exit(0));
+    }, 650);
+    t.unref?.();
   };
 
   if (!skipWorker && !disableLifecycleGuards && process.env.ANTIGRAVITY_LS_ADDRESS) {

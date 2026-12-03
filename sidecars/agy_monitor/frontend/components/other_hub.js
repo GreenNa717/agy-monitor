@@ -148,6 +148,16 @@ export function createOtherHub({
   const liteEffectValEl = document.getElementById("otherLiteEffectVal");
   const liteCostValEl = document.getElementById("otherLiteCostVal");
 
+  const uninstallBtn = document.getElementById("otherUninstallBtn");
+  const uninstallStatusEl = document.getElementById("otherUninstallStatus");
+  const uninstallModalEl = document.getElementById("uninstallConfirmModal");
+  const uninstallPurgeCheckbox = document.getElementById("uninstallPurgeDataCheckbox");
+  const uninstallOkBtn = document.getElementById("uninstallConfirmOkBtn");
+  const uninstallCancelBtn = document.getElementById("uninstallConfirmCancelBtn");
+  const uninstallCloseEls = uninstallModalEl
+    ? Array.from(uninstallModalEl.querySelectorAll("[data-uninstall-confirm-close]"))
+    : [];
+
   let translator = t;
   let busyProxy = false;
   let busyProxyTest = false;
@@ -161,6 +171,10 @@ export function createOtherHub({
   let busyGnet = false;
   let busyGnetCheckup = false;
   let busyGnetClash = false;
+  let busyUninstall = false;
+  let uninstallDone = false;
+  let uninstallMessage = "";
+  let uninstallIsError = false;
   let destroyed = false;
   const cleanups = [];
 
@@ -568,6 +582,94 @@ export function createOtherHub({
       liteCostValEl.textContent = liteEnabled
         ? tr("other.liteCostOn", "低显存合成已激活")
         : tr("other.liteCostOff", "未启用（默认画质）");
+    }
+
+    renderUninstall();
+  }
+
+  function renderUninstall() {
+    if (uninstallBtn) {
+      uninstallBtn.disabled = busyUninstall || uninstallDone;
+      uninstallBtn.textContent = busyUninstall
+        ? tr("other.uninstallWorking", "卸载中…")
+        : uninstallDone
+          ? tr("other.uninstallDoneBtn", "已卸载")
+          : tr("other.uninstallBtn", "卸载");
+    }
+    if (uninstallOkBtn) {
+      uninstallOkBtn.disabled = busyUninstall || uninstallDone;
+      uninstallOkBtn.textContent = busyUninstall
+        ? tr("other.uninstallWorking", "卸载中…")
+        : tr("other.uninstallConfirmOk", "确认修复并卸载");
+    }
+    if (uninstallCancelBtn) {
+      uninstallCancelBtn.disabled = busyUninstall;
+    }
+    if (uninstallPurgeCheckbox) {
+      uninstallPurgeCheckbox.disabled = busyUninstall;
+    }
+    if (uninstallStatusEl) {
+      if (uninstallMessage) {
+        uninstallStatusEl.hidden = false;
+        uninstallStatusEl.classList.toggle("is-error", uninstallIsError);
+        uninstallStatusEl.textContent = uninstallMessage;
+      } else {
+        uninstallStatusEl.hidden = true;
+        uninstallStatusEl.classList.remove("is-error");
+        uninstallStatusEl.textContent = "";
+      }
+    }
+  }
+
+  function openUninstallConfirmModal() {
+    if (!uninstallModalEl || busyUninstall || uninstallDone || destroyed) return false;
+    if (uninstallPurgeCheckbox) {
+      uninstallPurgeCheckbox.checked = false;
+    }
+    uninstallModalEl.hidden = false;
+    renderUninstall();
+    uninstallCancelBtn?.focus?.();
+    return true;
+  }
+
+  function closeUninstallConfirmModal() {
+    if (busyUninstall) return;
+    if (uninstallModalEl) {
+      uninstallModalEl.hidden = true;
+    }
+    renderUninstall();
+  }
+
+  async function executeUninstall() {
+    if (busyUninstall || uninstallDone || destroyed) return;
+    const purgeData = Boolean(uninstallPurgeCheckbox?.checked);
+    busyUninstall = true;
+    uninstallIsError = false;
+    renderUninstall();
+
+    try {
+      const res = await requestJson("/api/plugin/uninstall", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true, purgeData }),
+      });
+      if (destroyed) return;
+      uninstallDone = true;
+      uninstallIsError = false;
+      uninstallMessage =
+        res?.message || tr("other.toastUninstallSuccess", "本机设置已修复并完成卸载，请重启一次 Antigravity 生效");
+      if (uninstallModalEl) {
+        uninstallModalEl.hidden = true;
+      }
+      onToast?.(uninstallMessage, "success");
+    } catch (err) {
+      if (destroyed) return;
+      uninstallIsError = true;
+      uninstallMessage = err?.message || tr("other.toastUninstallFailed", "修复并卸载插件失败");
+      onToast?.(uninstallMessage, "error");
+    } finally {
+      busyUninstall = false;
+      if (!destroyed) renderUninstall();
     }
   }
 
@@ -1367,6 +1469,34 @@ export function createOtherHub({
     const onCopyClick = () => void handleCopySlashCommand();
     slCopyBtn.addEventListener("click", onCopyClick);
     cleanups.push(() => slCopyBtn.removeEventListener("click", onCopyClick));
+  }
+  if (uninstallBtn) {
+    const onUninstallClick = () => openUninstallConfirmModal();
+    uninstallBtn.addEventListener("click", onUninstallClick);
+    cleanups.push(() => uninstallBtn.removeEventListener("click", onUninstallClick));
+  }
+  if (uninstallCloseEls.length > 0) {
+    const onUninstallCancel = () => closeUninstallConfirmModal();
+    uninstallCloseEls.forEach((el) => {
+      el.addEventListener("click", onUninstallCancel);
+      cleanups.push(() => el.removeEventListener("click", onUninstallCancel));
+    });
+  }
+  if (uninstallOkBtn) {
+    const onUninstallConfirm = () => void executeUninstall();
+    uninstallOkBtn.addEventListener("click", onUninstallConfirm);
+    cleanups.push(() => uninstallOkBtn.removeEventListener("click", onUninstallConfirm));
+  }
+  if (uninstallModalEl && typeof document !== "undefined") {
+    const docRef = document;
+    const onUninstallKeyDown = (e) => {
+      if (e.key === "Escape" && !uninstallModalEl.hidden) {
+        e.preventDefault();
+        closeUninstallConfirmModal();
+      }
+    };
+    docRef.addEventListener("keydown", onUninstallKeyDown);
+    cleanups.push(() => docRef.removeEventListener("keydown", onUninstallKeyDown));
   }
 
   render();

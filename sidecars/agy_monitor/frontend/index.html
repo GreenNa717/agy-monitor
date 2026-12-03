@@ -642,40 +642,43 @@
               <span class="theme-save-status" id="themeSaveStatus" role="status" aria-live="polite"></span>
             </div>
 
-            <!-- 每类元素色彩自定义 -->
-            <div class="theme-colors-grid" id="themeColorsGrid"></div>
+            <!-- 左侧 6 项调色 + 右侧样式示例区并排 -->
+            <div class="theme-color-preview-split">
+              <!-- 每类元素色彩自定义 -->
+              <div class="theme-colors-grid" id="themeColorsGrid"></div>
 
-            <!-- 样式示例区 -->
-            <div class="theme-preview-wrap">
-              <div class="theme-preview-label-row">
-                <span class="theme-sub-label" data-i18n="theme.previewLabel">样式示例区</span>
-                <span class="theme-preview-caption" id="themePreviewCaption">极昼原版</span>
-              </div>
-              <div class="theme-preview-stage" id="themePreviewStage">
-                <div class="preview-wallpaper-bg" id="previewWallpaperBg" aria-hidden="true"></div>
-                <div class="preview-mini-app">
-                  <div class="preview-mini-sidebar">
-                    <div class="preview-mini-pill"></div>
-                    <div class="preview-mini-line is-active"></div>
-                    <div class="preview-mini-line"></div>
-                    <div class="preview-mini-line is-short"></div>
-                  </div>
-                  <div class="preview-mini-main">
-                    <div class="preview-mini-bubble">
-                      <span class="preview-mini-text" data-i18n="theme.previewBubbleText">已开启撞色视觉配置</span>
-                      <span class="preview-mini-badge" data-i18n="theme.previewBadgeText">运行中</span>
+              <!-- 样式示例区 -->
+              <div class="theme-preview-wrap">
+                <div class="theme-preview-label-row">
+                  <span class="theme-sub-label" data-i18n="theme.previewLabel">样式示例区</span>
+                  <span class="theme-preview-caption" id="themePreviewCaption">极昼原版</span>
+                </div>
+                <div class="theme-preview-stage" id="themePreviewStage">
+                  <div class="preview-wallpaper-bg" id="previewWallpaperBg" aria-hidden="true"></div>
+                  <div class="preview-mini-app">
+                    <div class="preview-mini-sidebar">
+                      <div class="preview-mini-pill"></div>
+                      <div class="preview-mini-line is-active"></div>
+                      <div class="preview-mini-line"></div>
+                      <div class="preview-mini-line is-short"></div>
                     </div>
-                    <div class="preview-mini-metrics">
-                      <div class="preview-mini-bar-wrap">
-                        <span class="preview-mini-tag" data-i18n="theme.previewMetricText">上下文 53%</span>
-                        <div class="preview-mini-track">
-                          <div class="preview-mini-fill is-accent"></div>
-                          <div class="preview-mini-fill is-contrast"></div>
-                        </div>
+                    <div class="preview-mini-main">
+                      <div class="preview-mini-bubble">
+                        <span class="preview-mini-text" data-i18n="theme.previewBubbleText">已开启撞色视觉配置</span>
+                        <span class="preview-mini-badge" data-i18n="theme.previewBadgeText">运行中</span>
                       </div>
-                      <div class="preview-mini-composer">
-                        <span class="preview-mini-ring"></span>
-                        <span class="preview-mini-send"></span>
+                      <div class="preview-mini-metrics">
+                        <div class="preview-mini-bar-wrap">
+                          <span class="preview-mini-tag" data-i18n="theme.previewMetricText">上下文 53%</span>
+                          <div class="preview-mini-track">
+                            <div class="preview-mini-fill is-accent"></div>
+                            <div class="preview-mini-fill is-contrast"></div>
+                          </div>
+                        </div>
+                        <div class="preview-mini-composer">
+                          <span class="preview-mini-ring"></span>
+                          <span class="preview-mini-send"></span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -726,160 +729,169 @@
               </div>
             </div>
 
-            <!-- 5 张内置二次元壁纸缩略图快选 -->
-            <div class="wallpaper-thumbs-row" id="wallpaperThumbsRow" role="listbox" aria-label="二次元壁纸快选"></div>
+            <!-- 左侧 16:9 竖向独立滚动壁纸画廊 + 右侧质感参数与整机方案 -->
+            <div class="wallpaper-studio-split">
+              <div class="wallpaper-gallery-rail">
+                <div class="wallpaper-gallery-scroll">
+                  <!-- 5 张内置二次元壁纸缩略图快选 -->
+                  <div class="wallpaper-thumbs-row" id="wallpaperThumbsRow" role="listbox" aria-label="二次元壁纸快选"></div>
 
-            <!-- 已上传的自定义壁纸列表 -->
-            <div class="custom-wallpapers-row" id="customWallpapersRow" hidden></div>
-
-            <!-- 质感参数调节（2x2 网格） -->
-            <div class="wallpaper-sliders-grid">
-              <label class="theme-slider-item">
-                <span class="theme-slider-head">
-                  <span data-i18n="theme.opacity">透明度</span>
-                  <span class="theme-slider-val" id="wallpaperOpacityVal">100%</span>
-                </span>
-                <input class="theme-range" id="wallpaperOpacityInput" type="range" min="0" max="100" value="100" />
-              </label>
-
-              <label class="theme-slider-item">
-                <span class="theme-slider-head">
-                  <span data-i18n="theme.blur">模糊度</span>
-                  <span class="theme-slider-val" id="wallpaperBlurVal">0px</span>
-                </span>
-                <input class="theme-range" id="wallpaperBlurInput" type="range" min="0" max="24" value="0" />
-              </label>
-
-              <label class="theme-slider-item">
-                <span class="theme-slider-head">
-                  <span data-i18n="theme.dim">暗度遮罩</span>
-                  <span class="theme-slider-val" id="wallpaperDimVal">0%</span>
-                </span>
-                <input class="theme-range" id="wallpaperDimInput" type="range" min="0" max="85" value="0" />
-              </label>
-
-              <label class="theme-slider-item">
-                <span class="theme-slider-head">
-                  <span data-i18n="theme.radius">圆角柔化</span>
-                  <span class="theme-slider-val" id="themeRadiusVal">10px</span>
-                </span>
-                <input class="theme-range" id="themeRadiusInput" type="range" min="4" max="18" value="10" />
-              </label>
-            </div>
-
-            <!-- 显示模式附加选项 -->
-            <div class="wallpaper-options-row">
-              <span class="theme-sub-label" data-i18n="theme.fitLabel">壁纸适配</span>
-              <div class="filter-tab-group" role="tablist" aria-label="壁纸填充方式">
-                <button class="filter-tab is-active" type="button" data-wp-fit="cover" aria-selected="true" data-i18n="theme.fitCover">铺满裁剪</button>
-                <button class="filter-tab" type="button" data-wp-fit="contain" aria-selected="false" data-i18n="theme.fitContain">完整居中</button>
-              </div>
-            </div>
-
-            <!-- 整机背景美化模式（支持方案一 ⇄ 方案二一键切换） -->
-            <div class="backdrop-companion-card" id="backdropCompanionBox">
-              <div class="backdrop-companion-head">
-                <div class="backdrop-title-wrap">
-                  <span class="backdrop-companion-title" data-i18n="backdrop.title">整机壁纸方案</span>
-                  <span class="boundary-badge is-scoped" id="backdropStatusBadge" data-i18n="backdrop.statusPreparing">待启动</span>
-                </div>
-                <button
-                  class="theme-pill-btn"
-                  id="backdropToggleBtn"
-                  type="button"
-                  aria-pressed="false"
-                >
-                  <span class="theme-toggle-dot" aria-hidden="true"></span>
-                  <span id="backdropToggleLabel" data-i18n="backdrop.toggleBtn">启用整机壁纸</span>
-                </button>
-              </div>
-
-              <div class="wallpaper-options-row">
-                <span class="theme-sub-label" data-i18n="backdrop.modeLabel">方案</span>
-                <div class="filter-tab-group" id="hostThemeModeGroup" role="tablist" aria-label="整机美化渲染方案">
-                  <button class="filter-tab is-active" type="button" data-host-mode="backdrop" aria-selected="true" data-i18n="backdrop.modeBackdrop">贴背透明</button>
-                  <button class="filter-tab" type="button" data-host-mode="cdp" aria-selected="false" data-i18n="backdrop.modeCdp">调试注入</button>
-                  <button class="filter-tab" type="button" data-host-mode="inject" aria-selected="false" data-i18n="backdrop.modeInject">原生注入 (推荐)</button>
+                  <!-- 已上传的自定义壁纸列表 -->
+                  <div class="custom-wallpapers-row" id="customWallpapersRow" hidden></div>
                 </div>
               </div>
 
-              <label class="theme-slider-item">
-                <span class="theme-slider-head">
-                  <span id="backdropBlendLabel" data-i18n="backdrop.blendLabelCdp">壁纸透出强度</span>
-                  <span class="theme-slider-val" id="backdropBlendVal">25%</span>
-                </span>
-                <input class="theme-range" id="backdropBlendInput" type="range" min="5" max="42" value="25" />
-              </label>
+              <div class="wallpaper-controls-pane">
+                <!-- 质感参数调节（2x2 网格） -->
+                <div class="wallpaper-sliders-grid">
+                  <label class="theme-slider-item">
+                    <span class="theme-slider-head">
+                      <span data-i18n="theme.opacity">透明度</span>
+                      <span class="theme-slider-val" id="wallpaperOpacityVal">100%</span>
+                    </span>
+                    <input class="theme-range" id="wallpaperOpacityInput" type="range" min="0" max="100" value="100" />
+                  </label>
 
-              <div class="backdrop-helper-row" id="backdropHelperRow">
-                <span class="backdrop-helper-desc" id="backdropStatusHint" data-i18n="backdrop.descInjectNeed">
-                  已启用原生壁纸，调节上方参数实时生效，随时可一键还原。
-                </span>
-                <button
-                  class="theme-pill-btn"
-                  id="copyBackdropCmdBtn"
-                  type="button"
-                  hidden
-                  data-i18n="backdrop.copyCmdBtn"
-                >
-                  复制启动命令
-                </button>
-              </div>
-              <input
-                class="backdrop-cmd-input"
-                id="backdropCmdInput"
-                type="text"
-                readonly
-                hidden
-                aria-label="桌面壁纸伴侣启动命令"
-              />
-            </div>
+                  <label class="theme-slider-item">
+                    <span class="theme-slider-head">
+                      <span data-i18n="theme.blur">模糊度</span>
+                      <span class="theme-slider-val" id="wallpaperBlurVal">0px</span>
+                    </span>
+                    <input class="theme-range" id="wallpaperBlurInput" type="range" min="0" max="24" value="0" />
+                  </label>
 
-            <div class="backdrop-companion-card" id="nativeHudCard" style="margin-top: 8px;">
-              <div class="backdrop-companion-head">
-                <div class="backdrop-title-wrap">
-                  <span class="backdrop-companion-title" data-i18n="nativeHud.title">输入框状态栏</span>
-                  <span class="boundary-badge is-scoped" id="nativeHudStatusBadge" data-i18n="nativeHud.statusChecking">检测中</span>
+                  <label class="theme-slider-item">
+                    <span class="theme-slider-head">
+                      <span data-i18n="theme.dim">暗度遮罩</span>
+                      <span class="theme-slider-val" id="wallpaperDimVal">0%</span>
+                    </span>
+                    <input class="theme-range" id="wallpaperDimInput" type="range" min="0" max="85" value="0" />
+                  </label>
+
+                  <label class="theme-slider-item">
+                    <span class="theme-slider-head">
+                      <span data-i18n="theme.radius">圆角柔化</span>
+                      <span class="theme-slider-val" id="themeRadiusVal">10px</span>
+                    </span>
+                    <input class="theme-range" id="themeRadiusInput" type="range" min="4" max="18" value="10" />
+                  </label>
                 </div>
-                <button
-                  class="theme-pill-btn is-toggled"
-                  id="nativeHudEnableBtn"
-                  type="button"
-                  aria-pressed="true"
-                >
-                  <span class="theme-toggle-dot" aria-hidden="true"></span>
-                  <span data-i18n="nativeHud.enableBtn">启用状态栏</span>
-                </button>
-              </div>
 
-              <div class="wallpaper-options-row">
-                <span class="theme-sub-label" data-i18n="nativeHud.modeLabel">方式</span>
-                <div class="filter-tab-group" id="nativeHudModeGroup" role="tablist" aria-label="状态栏挂载方式">
-                  <button class="filter-tab" type="button" data-hud-mode="asar" aria-selected="false" data-i18n="nativeHud.modeAsar">原生持久 (推荐)</button>
-                  <button class="filter-tab" type="button" data-hud-mode="cdp" aria-selected="false" data-i18n="nativeHud.modeCdp">临时热加载</button>
-                  <button class="filter-tab is-active" type="button" data-hud-mode="uia" aria-selected="true" data-i18n="nativeHud.modeUia">旧版浮窗</button>
+                <!-- 显示模式附加选项 -->
+                <div class="wallpaper-options-row">
+                  <span class="theme-sub-label" data-i18n="theme.fitLabel">壁纸适配</span>
+                  <div class="filter-tab-group" role="tablist" aria-label="壁纸填充方式">
+                    <button class="filter-tab is-active" type="button" data-wp-fit="cover" aria-selected="true" data-i18n="theme.fitCover">铺满裁剪</button>
+                    <button class="filter-tab" type="button" data-wp-fit="contain" aria-selected="false" data-i18n="theme.fitContain">完整居中</button>
+                  </div>
                 </div>
-              </div>
 
-              <div class="backdrop-helper-row">
-                <span class="backdrop-helper-desc" id="nativeHudStatusHint" data-i18n="nativeHud.descDefault">
-                  紧贴输入框显示上下文进度与速率，更新后自动恢复。
-                </span>
-              </div>
+                <!-- 整机背景美化模式（支持方案一 ⇄ 方案二一键切换） -->
+                <div class="backdrop-companion-card" id="backdropCompanionBox">
+                  <div class="backdrop-companion-head">
+                    <div class="backdrop-title-wrap">
+                      <span class="backdrop-companion-title" data-i18n="backdrop.title">整机壁纸方案</span>
+                      <span class="boundary-badge is-scoped" id="backdropStatusBadge" data-i18n="backdrop.statusPreparing">待启动</span>
+                    </div>
+                    <button
+                      class="theme-pill-btn"
+                      id="backdropToggleBtn"
+                      type="button"
+                      aria-pressed="false"
+                    >
+                      <span class="theme-toggle-dot" aria-hidden="true"></span>
+                      <span id="backdropToggleLabel" data-i18n="backdrop.toggleBtn">启用整机壁纸</span>
+                    </button>
+                  </div>
 
-              <div class="wallpaper-options-row" style="justify-content: space-between; flex-wrap: wrap; gap: 6px;">
-                <button
-                  class="theme-pill-btn is-toggled"
-                  id="nativeHudAutoReinjectBtn"
-                  type="button"
-                  aria-pressed="true"
-                >
-                  <span class="theme-toggle-dot" aria-hidden="true"></span>
-                  <span data-i18n="nativeHud.autoReinjectBtn">失效自动恢复</span>
-                </button>
-                <div style="display: inline-flex; gap: 6px; flex-wrap: wrap;">
-                  <button class="theme-pill-btn" id="nativeHudInstallBtn" type="button" data-i18n="nativeHud.installBtn">立即应用</button>
-                  <button class="theme-pill-btn" id="nativeHudRestoreBtn" type="button" data-i18n="nativeHud.restoreBtn">还原默认</button>
+                  <div class="wallpaper-options-row">
+                    <span class="theme-sub-label" data-i18n="backdrop.modeLabel">方案</span>
+                    <div class="filter-tab-group" id="hostThemeModeGroup" role="tablist" aria-label="整机美化渲染方案">
+                      <button class="filter-tab is-active" type="button" data-host-mode="backdrop" aria-selected="true" data-i18n="backdrop.modeBackdrop">贴背透明</button>
+                      <button class="filter-tab" type="button" data-host-mode="cdp" aria-selected="false" data-i18n="backdrop.modeCdp">调试注入</button>
+                      <button class="filter-tab" type="button" data-host-mode="inject" aria-selected="false" data-i18n="backdrop.modeInject">原生注入 (推荐)</button>
+                    </div>
+                  </div>
+
+                  <label class="theme-slider-item">
+                    <span class="theme-slider-head">
+                      <span id="backdropBlendLabel" data-i18n="backdrop.blendLabelCdp">壁纸透出强度</span>
+                      <span class="theme-slider-val" id="backdropBlendVal">25%</span>
+                    </span>
+                    <input class="theme-range" id="backdropBlendInput" type="range" min="5" max="42" value="25" />
+                  </label>
+
+                  <div class="backdrop-helper-row" id="backdropHelperRow">
+                    <span class="backdrop-helper-desc" id="backdropStatusHint" data-i18n="backdrop.descInjectNeed">
+                      已启用原生壁纸，调节上方参数实时生效，随时可一键还原。
+                    </span>
+                    <button
+                      class="theme-pill-btn"
+                      id="copyBackdropCmdBtn"
+                      type="button"
+                      hidden
+                      data-i18n="backdrop.copyCmdBtn"
+                    >
+                      复制启动命令
+                    </button>
+                  </div>
+                  <input
+                    class="backdrop-cmd-input"
+                    id="backdropCmdInput"
+                    type="text"
+                    readonly
+                    hidden
+                    aria-label="桌面壁纸伴侣启动命令"
+                  />
+                </div>
+
+                <div class="backdrop-companion-card" id="nativeHudCard">
+                  <div class="backdrop-companion-head">
+                    <div class="backdrop-title-wrap">
+                      <span class="backdrop-companion-title" data-i18n="nativeHud.title">输入框状态栏</span>
+                      <span class="boundary-badge is-scoped" id="nativeHudStatusBadge" data-i18n="nativeHud.statusChecking">检测中</span>
+                    </div>
+                    <button
+                      class="theme-pill-btn is-toggled"
+                      id="nativeHudEnableBtn"
+                      type="button"
+                      aria-pressed="true"
+                    >
+                      <span class="theme-toggle-dot" aria-hidden="true"></span>
+                      <span data-i18n="nativeHud.enableBtn">启用状态栏</span>
+                    </button>
+                  </div>
+
+                  <div class="wallpaper-options-row">
+                    <span class="theme-sub-label" data-i18n="nativeHud.modeLabel">方式</span>
+                    <div class="filter-tab-group" id="nativeHudModeGroup" role="tablist" aria-label="状态栏挂载方式">
+                      <button class="filter-tab" type="button" data-hud-mode="asar" aria-selected="false" data-i18n="nativeHud.modeAsar">原生持久 (推荐)</button>
+                      <button class="filter-tab" type="button" data-hud-mode="cdp" aria-selected="false" data-i18n="nativeHud.modeCdp">临时热加载</button>
+                      <button class="filter-tab is-active" type="button" data-hud-mode="uia" aria-selected="true" data-i18n="nativeHud.modeUia">旧版浮窗</button>
+                    </div>
+                  </div>
+
+                  <div class="backdrop-helper-row">
+                    <span class="backdrop-helper-desc" id="nativeHudStatusHint" data-i18n="nativeHud.descDefault">
+                      紧贴输入框显示上下文进度与速率，更新后自动恢复。
+                    </span>
+                  </div>
+
+                  <div class="wallpaper-options-row" style="justify-content: space-between; flex-wrap: wrap; gap: 6px;">
+                    <button
+                      class="theme-pill-btn is-toggled"
+                      id="nativeHudAutoReinjectBtn"
+                      type="button"
+                      aria-pressed="true"
+                    >
+                      <span class="theme-toggle-dot" aria-hidden="true"></span>
+                      <span data-i18n="nativeHud.autoReinjectBtn">失效自动恢复</span>
+                    </button>
+                    <div style="display: inline-flex; gap: 6px; flex-wrap: wrap;">
+                      <button class="theme-pill-btn" id="nativeHudInstallBtn" type="button" data-i18n="nativeHud.installBtn">立即应用</button>
+                      <button class="theme-pill-btn" id="nativeHudRestoreBtn" type="button" data-i18n="nativeHud.restoreBtn">还原默认</button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1360,7 +1372,7 @@
                 <div class="other-about-brand-copy">
                   <div class="other-about-title-row">
                     <span class="other-about-name">AGY Console</span>
-                    <span class="other-about-ver" id="otherAboutVersion">v1.4.0</span>
+                    <span class="other-about-ver" id="otherAboutVersion">v1.4.2</span>
                     <span class="other-status-pill is-on" id="otherAboutStatusBadge" data-i18n="other.aboutLatest">已是最新</span>
                   </div>
                   <span class="other-about-tagline" data-i18n="other.aboutTagline">极简、低开销的 Antigravity 全能遥测、多账号、美化与性能增强控制台</span>
@@ -1394,6 +1406,20 @@
                 >反馈 Issue</a>
               </div>
             </div>
+          </section>
+
+          <!-- 一键修复本机设置并卸载本插件 -->
+          <section class="other-card other-uninstall-card" id="otherUninstallCard" aria-label="一键修复本机设置并卸载" data-i18n-aria="other.uninstallAriaLabel">
+            <div class="other-card-head">
+              <div class="other-card-title-group">
+                <span class="other-card-title" data-i18n="other.uninstallTitle">修复本机设置并卸载</span>
+                <span class="other-card-sub" data-i18n="other.uninstallSub">自动还原原版 app.asar、窗口透明度、CLI 配置与伴侣进程，并移除本插件</span>
+              </div>
+              <div class="other-card-controls">
+                <button class="theme-pill-btn other-uninstall-btn" id="otherUninstallBtn" type="button" data-i18n="other.uninstallBtn">卸载</button>
+              </div>
+            </div>
+            <div class="other-uninstall-status" id="otherUninstallStatus" role="status" aria-live="polite" hidden></div>
           </section>
         </div>
 
@@ -2411,6 +2437,51 @@
         <div class="modal-footer antiban-confirm-footer">
           <button class="acc-cancel-btn" id="antiBanConfirmCancelBtn" type="button" data-antiban-confirm-close data-i18n="other.antiBanConfirmCancel">取消</button>
           <button class="antiban-confirm-danger-btn" id="antiBanConfirmOkBtn" type="button" data-i18n="other.antiBanConfirmOk">已知晓风险，确认切换</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 一键修复本机设置并卸载插件确认弹窗 -->
+    <div class="modal-overlay uninstall-confirm-overlay" id="uninstallConfirmModal" hidden role="dialog" aria-modal="true" aria-labelledby="uninstallConfirmTitle">
+      <div class="modal-backdrop" data-uninstall-confirm-close></div>
+      <div class="modal-dialog antiban-confirm-dialog uninstall-confirm-dialog">
+        <div class="modal-header uninstall-confirm-header">
+          <div class="antiban-confirm-title-wrap">
+            <span class="antiban-confirm-icon uninstall-confirm-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                <path d="M8 1.6 14.3 13H1.7L8 1.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+                <path d="M8 5.6v3.6M8 11.2h.01" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <h3 class="modal-title" id="uninstallConfirmTitle" data-i18n="other.uninstallConfirmTitle">确认卸载 AGY Console？</h3>
+          </div>
+          <button class="modal-close-btn" type="button" data-uninstall-confirm-close aria-label="关闭" data-i18n-aria="common.close">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <div class="modal-body antiban-confirm-body">
+          <p class="antiban-confirm-lead" id="uninstallConfirmLead" data-i18n="other.uninstallConfirmLead">
+            点击确认后将自动修复全部本机改动并卸载本插件，执行内容如下：
+          </p>
+          <ul class="uninstall-repair-list">
+            <li data-i18n="other.uninstallItemCompanions">停止贴背壁纸伴侣与桌面萌宠进程，恢复 Antigravity 主窗口不透明度</li>
+            <li data-i18n="other.uninstallItemAsar">清除实时注入样式/汉化，还原 Antigravity 原版 app.asar（运行中则关闭后自动还原）</li>
+            <li data-i18n="other.uninstallItemCli">移除官方 CLI statusLine 回调配置、代理/注入状态与快捷启动项</li>
+            <li data-i18n="other.uninstallItemPlugin">移除插件安装目录（~/.gemini/config/plugins/agy-monitor）</li>
+          </ul>
+          <label class="uninstall-purge-option">
+            <input type="checkbox" id="uninstallPurgeDataCheckbox" />
+            <span class="uninstall-purge-copy">
+              <strong data-i18n="other.uninstallPurgeTitle">同时清除个人配置、自定义壁纸与本地缓存</strong>
+              <span data-i18n="other.uninstallPurgeDesc">默认保留个人数据以便日后重装；勾选后将一并删除（不可恢复）</span>
+            </span>
+          </label>
+        </div>
+        <div class="modal-footer antiban-confirm-footer">
+          <button class="acc-cancel-btn" id="uninstallConfirmCancelBtn" type="button" data-uninstall-confirm-close data-i18n="other.uninstallConfirmCancel">取消</button>
+          <button class="antiban-confirm-danger-btn" id="uninstallConfirmOkBtn" type="button" data-i18n="other.uninstallConfirmOk">确认修复并卸载</button>
         </div>
       </div>
     </div>

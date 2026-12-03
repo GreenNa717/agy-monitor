@@ -2066,3 +2066,79 @@ test('frontend DOM: Anti-Ban downgrade ToS confirmation modal, locked hover tool
   assert.deepEqual(antiBanPosts, ['strict', 'off']);
   assert.equal(accBanner.hidden, true);
 });
+
+test('Other tab uninstall button opens confirmation modal and only calls /api/plugin/uninstall after confirmation', async (t) => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const { document } = createMiniDom(html);
+  const prevDoc = globalThis.document;
+  globalThis.document = document;
+  let hub = null;
+  t.after(() => {
+    hub?.destroy?.();
+    globalThis.document = prevDoc;
+  });
+
+  const { createOtherHub } = await import(pathToFileURL(path.join(FRONTEND_DIR, 'components', 'other_hub.js')).href);
+  const uninstallPosts = [];
+  const toasts = [];
+  hub = createOtherHub({
+    apiFetch: async (url, options = {}) => {
+      if (url === '/api/plugin/uninstall') {
+        const body = JSON.parse(options.body || '{}');
+        uninstallPosts.push(body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            message: '本机设置已全部修复并卸载 AGY Console；重启一次 Antigravity 即可彻底清理面板缓存。',
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+    onToast: (msg, type) => toasts.push({ msg, type }),
+  });
+
+  const uninstallBtn = document.getElementById('otherUninstallBtn');
+  const modal = document.getElementById('uninstallConfirmModal');
+  const purgeBox = document.getElementById('uninstallPurgeDataCheckbox');
+  const cancelBtn = document.getElementById('uninstallConfirmCancelBtn');
+  const okBtn = document.getElementById('uninstallConfirmOkBtn');
+  const statusEl = document.getElementById('otherUninstallStatus');
+
+  assert.ok(uninstallBtn, 'Uninstall button must exist in Other tab');
+  assert.equal(modal.hidden, true);
+
+  // 1. Clicking Uninstall opens confirmation modal without sending any request
+  uninstallBtn.click();
+  assert.equal(modal.hidden, false);
+  assert.equal(purgeBox.checked, false);
+  assert.equal(uninstallPosts.length, 0);
+
+  // 2. Clicking Cancel closes modal with zero API calls
+  cancelBtn.click();
+  assert.equal(modal.hidden, true);
+  assert.equal(uninstallPosts.length, 0);
+
+  // 3. Re-opening and pressing Escape also cancels cleanly
+  uninstallBtn.click();
+  assert.equal(modal.hidden, false);
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {} });
+  assert.equal(modal.hidden, true);
+  assert.equal(uninstallPosts.length, 0);
+
+  // 4. Re-opening, ticking purgeData, and clicking Confirm invokes /api/plugin/uninstall
+  uninstallBtn.click();
+  purgeBox.checked = true;
+  okBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(modal.hidden, true);
+  assert.deepEqual(uninstallPosts, [{ confirm: true, purgeData: true }]);
+  assert.equal(uninstallBtn.disabled, true);
+  assert.equal(uninstallBtn.textContent, '已卸载');
+  assert.equal(statusEl.hidden, false);
+  assert.ok(statusEl.textContent.includes('本机设置已全部修复并卸载'));
+  assert.equal(toasts.at(-1)?.type, 'success');
+});

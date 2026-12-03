@@ -78,20 +78,6 @@ export const BUILTIN_PALETTES = Object.freeze([
       bubble: '#1F293A',
     }),
   }),
-  Object.freeze({
-    id: 'plum',
-    name: '幽兰紫雾',
-    nameEn: 'Orchid Mist',
-    builtin: true,
-    colors: Object.freeze({
-      accent: '#9B72F2',
-      contrast: '#E69F66',
-      tertiary: '#48C4B0',
-      canvas: '#18131E',
-      chrome: '#211B29',
-      bubble: '#2A2234',
-    }),
-  }),
 ]);
 
 export const BUILTIN_WALLPAPERS = Object.freeze([

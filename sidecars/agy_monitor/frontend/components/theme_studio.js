@@ -61,20 +61,6 @@ const BUILTIN_PALETTES = [
       bubble: "#14171f",
     },
   },
-  {
-    id: "plum",
-    builtin: true,
-    nameZh: "黛紫青柠",
-    nameEn: "Plum & Lime",
-    colors: {
-      accent: "#9d6bff",
-      contrast: "#a3e635",
-      tertiary: "#f59e0b",
-      canvas: "#09070b",
-      chrome: "#131018",
-      bubble: "#18141f",
-    },
-  },
 ];
 
 const BUILTIN_PALETTE_IDS = new Set(BUILTIN_PALETTES.map((p) => p.id));
@@ -2514,6 +2500,19 @@ export function createThemeStudio({
     btn.addEventListener("click", onFitClick);
     cleanups.push(() => btn.removeEventListener("click", onFitClick));
   });
+
+  // Horizontal wheel scrolling for single-row palette chips strip
+  if (palettesRow) {
+    const onPaletteWheel = (e) => {
+      if (palettesRow.scrollWidth <= palettesRow.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        palettesRow.scrollLeft += e.deltaY;
+      }
+    };
+    palettesRow.addEventListener("wheel", onPaletteWheel, { passive: false });
+    cleanups.push(() => palettesRow.removeEventListener("wheel", onPaletteWheel));
+  }
 
   // Interface style selector (Minimal New vs Classic UI)
   if (uiStyleSelector) {

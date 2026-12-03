@@ -2567,13 +2567,29 @@ html[lang="en"] .prompt-selector-row {
 .theme-palettes-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 7px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  padding-bottom: 2px;
+  min-width: 0;
+}
+
+.theme-palettes-row::-webkit-scrollbar {
+  height: 4px;
+}
+
+.theme-palettes-row::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 35%, transparent);
+  border-radius: 999px;
 }
 
 .theme-palette-chip {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
   gap: 7px;
   padding: 5px 10px;
   border-radius: 8px;
@@ -11650,14 +11666,19 @@ body.is-antiban-accounts-locked .subnav-tab[data-subnav="accounts"] {
   pointer-events: none;
 }
 
-.context-ring-stage,
-.sessions-col-left,
-.sessions-col-right,
-.sessions-minimal-stack,
-.theme-studio-columns,
-.theme-col-left,
-.theme-col-right,
-.other-settings-grid {
+html.ui-classic .context-ring-stage,
+html.ui-classic .sessions-col-left,
+html.ui-classic .sessions-col-right,
+html.ui-classic .sessions-minimal-stack,
+html.ui-classic .theme-studio-columns,
+html.ui-classic .theme-col-left,
+html.ui-classic .theme-col-right,
+html.ui-classic .theme-color-preview-split,
+html.ui-classic .wallpaper-studio-split,
+html.ui-classic .wallpaper-gallery-rail,
+html.ui-classic .wallpaper-gallery-scroll,
+html.ui-classic .wallpaper-controls-pane,
+html.ui-classic .other-settings-grid {
   display: contents;
 }
 
@@ -11999,6 +12020,111 @@ html.ui-classic .quota-footer-bar[hidden] {
   text-decoration: none;
   display: inline-flex;
   align-items: center;
+}
+
+/* 其他页：一键修复本机设置并卸载插件卡片与确认弹窗 */
+.other-uninstall-card {
+  border-color: color-mix(in srgb, var(--accent-coral) 28%, var(--border-subtle));
+}
+
+.other-uninstall-btn {
+  border-color: color-mix(in srgb, var(--accent-coral) 54%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-coral) 16%, var(--bg-control));
+  color: color-mix(in srgb, var(--accent-coral) 86%, var(--text-strong));
+  font-weight: 600;
+  min-width: 64px;
+}
+
+.other-uninstall-btn:hover:not(:disabled),
+.other-uninstall-btn:focus-visible:not(:disabled) {
+  border-color: var(--accent-coral);
+  background: color-mix(in srgb, var(--accent-coral) 28%, var(--bg-control));
+  color: var(--text-strong);
+}
+
+.other-uninstall-btn:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.other-uninstall-status {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: calc(var(--ui-radius) - 2px);
+  border: 1px solid color-mix(in srgb, var(--accent-teal) 42%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-teal) 10%, var(--bg-control));
+  color: var(--text-primary);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.other-uninstall-status.is-error {
+  border-color: color-mix(in srgb, var(--accent-coral) 48%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-coral) 12%, var(--bg-control));
+}
+
+.uninstall-confirm-header {
+  border-bottom: 1px solid color-mix(in srgb, var(--accent-coral) 34%, var(--border-subtle));
+}
+
+.uninstall-confirm-icon {
+  color: var(--accent-coral);
+  background: color-mix(in srgb, var(--accent-coral) 16%, var(--bg-control));
+  border-color: color-mix(in srgb, var(--accent-coral) 42%, var(--border-subtle));
+}
+
+.uninstall-repair-list {
+  margin: 0;
+  padding: 9px 12px 9px 24px;
+  border-radius: calc(var(--ui-radius) - 2px);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-control) 72%, var(--bg-canvas));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.uninstall-repair-list li::marker {
+  color: var(--accent-coral);
+}
+
+.uninstall-purge-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: calc(var(--ui-radius) - 2px);
+  border: 1px solid color-mix(in srgb, var(--accent-coral) 28%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-coral) 6%, var(--bg-control));
+  cursor: pointer;
+}
+
+.uninstall-purge-option input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent-coral);
+}
+
+.uninstall-purge-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.uninstall-purge-copy strong {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.uninstall-purge-copy span {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 
 /* ==========================================================================
@@ -13460,7 +13586,7 @@ html.ui-minimal #panelTheme .theme-ui-style-section {
 html.ui-minimal #panelTheme .theme-studio-columns {
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.08fr);
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.17fr);
   align-items: stretch;
   gap: 11px;
 }
@@ -13479,16 +13605,81 @@ html.ui-minimal #panelTheme .theme-col-left > .theme-section:first-child {
   flex-direction: column;
 }
 
+html.ui-minimal #panelTheme .theme-palettes-row {
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+html.ui-minimal #panelTheme .theme-palette-chip {
+  padding: 5px 9px;
+}
+
+/* 左侧 6 项紧凑竖排（1×6 固定高度，绝不拉成大黑柱） + 右侧宽幅样式示例区并排 */
+html.ui-minimal #panelTheme .theme-color-preview-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 152px minmax(0, 1fr);
+  gap: 11px;
+  align-items: stretch;
+}
+
+html.ui-minimal #panelTheme .theme-color-preview-split .theme-colors-grid {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+html.ui-minimal #panelTheme .theme-color-preview-split .theme-color-item {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 5px 8px;
+  gap: 6px;
+}
+
 html.ui-minimal #panelTheme .theme-col-left .theme-preview-wrap {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  gap: 6px;
 }
 
 html.ui-minimal #panelTheme .theme-col-left .theme-preview-stage {
   flex: 1 1 auto;
-  min-height: 112px;
+  height: auto;
+  min-height: 260px;
+  padding: 10px;
+  gap: 8px;
+}
+
+html.ui-minimal #panelTheme .theme-col-left .preview-mini-sidebar {
+  width: 44px;
+  min-width: 44px;
+  max-width: 48px;
+  padding: 8px 6px;
+  gap: 6px;
+}
+
+html.ui-minimal #panelTheme .theme-col-left .preview-mini-bubble {
+  padding: 7px 9px;
+  gap: 6px;
+}
+
+html.ui-minimal #panelTheme .theme-col-left .preview-mini-text {
+  font-size: 11px;
+}
+
+html.ui-minimal #panelTheme .theme-col-left .preview-mini-metrics {
+  padding: 7px 9px;
+  gap: 8px;
+}
+
+html.ui-minimal #panelTheme .theme-col-left .preview-mini-tag {
+  white-space: nowrap;
 }
 
 html.ui-minimal #panelTheme .theme-col-left > .theme-language-section {
@@ -13501,7 +13692,86 @@ html.ui-minimal #panelTheme .theme-col-right > .theme-section {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 11px;
+  gap: 10px;
+}
+
+/* 右侧图片壁纸：左栏 16:9 竖向独立滚动画廊 + 右栏参数/整机壁纸/状态栏控件 */
+html.ui-minimal #panelTheme .wallpaper-studio-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 158px minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+html.ui-minimal #panelTheme .wallpaper-gallery-rail {
+  display: block;
+  position: relative;
+  min-width: 0;
+  min-height: 240px;
+}
+
+html.ui-minimal #panelTheme .wallpaper-gallery-scroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 5px 2px 2px;
+  scrollbar-width: thin;
+}
+
+html.ui-minimal #panelTheme .wallpaper-gallery-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+html.ui-minimal #panelTheme .wallpaper-gallery-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 35%, transparent);
+  border-radius: 999px;
+}
+
+html.ui-minimal #panelTheme .wallpaper-thumbs-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelTheme .wallpaper-thumb-btn {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  min-height: 0;
+  flex: 0 0 auto;
+  border-radius: 9px;
+}
+
+html.ui-minimal #panelTheme .wallpaper-thumb-label {
+  padding: 3px 6px;
+  font-size: 10px;
+}
+
+html.ui-minimal #panelTheme .custom-wallpapers-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+html.ui-minimal #panelTheme .custom-wp-chip {
+  width: 100%;
+  max-width: none;
+  justify-content: space-between;
+}
+
+html.ui-minimal #panelTheme .wallpaper-controls-pane {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 9px;
+  min-width: 0;
 }
 
 html.ui-minimal #panelTheme .theme-section {
@@ -13554,8 +13824,8 @@ html.ui-minimal #panelTheme .backdrop-companion-card .filter-tab-group {
 
 html.ui-minimal #panelTheme .backdrop-companion-card .filter-tab {
   white-space: nowrap;
-  padding: 3px 8px;
-  font-size: 11px;
+  padding: 3px 7px;
+  font-size: 10.5px;
 }
 
 /* ==========================================================================
@@ -13924,7 +14194,7 @@ html.ui-minimal #panelOther .other-settings-grid .other-card:last-child .other-s
 /* 下层：AGY Console 品牌名片与宽敞舒适的苹果极简更新公告流 */
 html.ui-minimal #panelOther .other-about-card {
   flex: 1 1 0;
-  min-height: 220px;
+  min-height: 170px;
   margin: 0;
   border-radius: 20px;
   border: 1px solid var(--m-edge-hero);
@@ -13933,6 +14203,27 @@ html.ui-minimal #panelOther .other-about-card {
   padding: 15px 18px 13px;
   gap: 12px;
   overflow: hidden;
+}
+
+html.ui-minimal #panelOther .other-uninstall-card {
+  flex: 0 0 auto;
+  margin: 0;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent-coral) 30%, var(--m-edge));
+  background: var(--m-glass);
+  box-shadow: var(--m-shadow-card);
+  padding: 9px 14px;
+}
+
+html.ui-minimal #panelOther .other-uninstall-card .other-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m-ink);
+}
+
+html.ui-minimal #panelOther .other-uninstall-card .other-card-sub {
+  font-size: 11px;
+  color: var(--m-sub);
 }
 
 html.ui-minimal #panelOther .other-about-head {
@@ -14326,13 +14617,55 @@ html.ui-minimal .tp-modal {
   }
 }
 
-@container aux-pane (max-width: 820px) {
+@container aux-pane (max-width: 960px) {
   html.ui-minimal #panelTheme .theme-studio-columns {
     grid-template-columns: minmax(0, 1fr);
   }
 
   html.ui-minimal #panelTheme .theme-col-left > .theme-section:first-child {
     flex: 0 0 auto;
+  }
+
+  html.ui-minimal #panelTheme .theme-color-preview-split {
+    grid-template-columns: 168px minmax(0, 1fr);
+  }
+}
+
+@container aux-pane (max-width: 580px) {
+  html.ui-minimal #panelTheme .theme-color-preview-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html.ui-minimal #panelTheme .theme-color-preview-split .theme-colors-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  html.ui-minimal #panelTheme .theme-col-left .theme-preview-stage {
+    min-height: 168px;
+  }
+
+  html.ui-minimal #panelTheme .wallpaper-studio-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html.ui-minimal #panelTheme .wallpaper-gallery-rail {
+    position: static;
+    min-height: 0;
+  }
+
+  html.ui-minimal #panelTheme .wallpaper-gallery-scroll {
+    position: static;
+    inset: auto;
+    max-height: 210px;
+    padding: 2px;
+  }
+
+  html.ui-minimal #panelTheme .wallpaper-thumbs-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
 }
 
@@ -14584,20 +14917,12 @@ html.ui-minimal .tp-modal {
     border-bottom: 1px solid var(--m-hair);
   }
 
-  html.ui-minimal #panelTheme .wallpaper-thumbs-row {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 6px;
-  }
-
   html.ui-minimal #panelTheme .backdrop-companion-card .filter-tab-group {
     flex-wrap: wrap;
   }
 }
 
 @container aux-pane (max-width: 460px) {
-  html.ui-minimal #panelTheme .wallpaper-thumbs-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
   html.ui-minimal #panelGeneral .pie-stage,
   html.ui-minimal #panelGeneral .context-pie-svg {
     width: 96px;

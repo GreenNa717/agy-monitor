@@ -5271,6 +5271,7 @@ export function scheduleDeferredAsarApplySync(
         workerArgs.push('--watch-pid', String(effectiveWatchPid));
       }
       const child = spawn(runtime.execPath, workerArgs, {
+        cwd: os.tmpdir(),
         detached: true,
         windowsHide: true,
         stdio: 'ignore',

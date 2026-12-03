@@ -15,21 +15,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { restoreStockAsarSync } from '../sidecars/agy_monitor/backend/hud_injector.mjs';
+import { RUNTIME_STAGED_AND_LAUNCHER_FILES } from '../sidecars/agy_monitor/backend/uninstaller.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const DEFAULT_TARGET_DIR = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-monitor');
 const DEFAULT_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-monitor');
 const DEFAULT_SIDECAR_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'sidecar_data', 'agy-monitor');
+const DEFAULT_CLI_SETTINGS_FILE = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json');
 
-const RUNTIME_STAGED_FILES = [
-  'native_wallpaper.css',
-  'native_hud_renderer.js',
-  'native_wallpaper_engine.js',
-  'native_host_i18n.js',
-  'native_hud_status.json',
-  'hud_telemetry.json',
-  'hud_active_view.json',
-];
+const RUNTIME_STAGED_FILES = RUNTIME_STAGED_AND_LAUNCHER_FILES;
 
 function rmDirSyncWithRetry(dirPath, attempts = 12, delayMs = 200) {
   const sab = new Int32Array(new SharedArrayBuffer(4));
@@ -90,6 +84,11 @@ export function uninstallPlugin({
       } catch {
         log('[1/4] 整机壁纸伴侣当前未运行');
       }
+      try {
+        execFileSync(backdropExe, ['--restore-opacity'], { timeout: 4000, windowsHide: true, stdio: 'ignore' });
+      } catch {
+        // ignore opacity fallback error
+      }
     }
     if (fs.existsSync(petExe)) {
       try {
@@ -140,6 +139,26 @@ export function uninstallPlugin({
     }
   } else {
     log('[2/4] 已跳过系统 app.asar 还原（非默认安装环境）');
+  }
+
+  if (isDefaultDataDir && fs.existsSync(DEFAULT_CLI_SETTINGS_FILE)) {
+    try {
+      const raw = fs.readFileSync(DEFAULT_CLI_SETTINGS_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        typeof parsed?.statusLine?.command === 'string' &&
+        parsed.statusLine.command.includes('agy_statusline_bridge.mjs')
+      ) {
+        delete parsed.statusLine;
+        fs.writeFileSync(DEFAULT_CLI_SETTINGS_FILE, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+        log('[2/4] 已移除官方 CLI statusLine 回调配置');
+      }
+    } catch {
+      // ignore
+    }
   }
 
   if (!purgeData && fs.existsSync(pluginDataDir)) {
